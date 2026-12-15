@@ -325,7 +325,7 @@ test('偏航後重算並更新沿途路口，手動拖曳八秒後恢復跟隨',
   await expect(locate).toHaveAttribute('aria-label', '正在跟隨我的位置')
 })
 
-test('補抓停滯定位，沿街移動時同路口第二點不再播報', async ({page}) => {
+test('補抓停滯定位，同一路口只播一次，下一個路口仍播報', async ({page}) => {
   await page.clock.install()
   await page.addInitScript(() => {
     localStorage.setItem('alertPrefs', JSON.stringify({voice:true, sound:false}))
@@ -344,7 +344,8 @@ test('補抓停滯定位，沿街移動時同路口第二點不再播報', async
     navigator.geolocation.getCurrentPosition = cb => cb(fix(7))
   })
   await page.route('**/api/hotspots/near?*', route => route.fulfill({json:{hotspots:
-    [60, 92].map((m,i) => ({id:i+1, lat:25 + m / 111320, lon:121, level:'high', name:'測試街口'}))}}))
+    [[60, '甲路 / 乙路'], [92, '乙路／甲路'], [102, '甲路 / 丙路']].map(([m, name], i) =>
+      ({id:i+1, lat:25 + m / 111320, lon:121, level:'high', name}))}}))
   await page.goto(website)
   const btn = page.locator('[data-act="live-location"]')
   await btn.click()
@@ -352,11 +353,11 @@ test('補抓停滯定位，沿街移動時同路口第二點不再播報', async
   await expect(btn).toContainText('前景提醒中')
   await page.clock.fastForward(3100)
   await expect.poll(() => page.evaluate(() => window.messages.length)).toBe(2)
-  for (let i=1;i<=8;i++) {
+  for (let i=1;i<=20;i++) {
     await page.clock.fastForward(1500)
     await page.evaluate(m => window.step(m), 7+i*4)
   }
-  expect(await page.evaluate(() => window.messages.length)).toBe(2)
+  expect(await page.evaluate(() => window.messages.length)).toBe(3)
   await btn.click()
   await expect(page.locator('.me-dot')).toHaveCount(0)
 })
