@@ -4,7 +4,6 @@ from __future__ import annotations
 import secrets
 import threading
 import time
-from collections import defaultdict
 from datetime import datetime
 from typing import Any, Literal
 
@@ -82,7 +81,7 @@ def share(route: RouteIn) -> dict[str, Any]:
 
 MAX_FAILS = 10          # 同一個來源在 WINDOW 秒內最多猜錯幾次
 WINDOW = 600
-_fails: dict[str, list[float]] = defaultdict(list)
+_fails: dict[str, list[float]] = {}
 _lock = threading.Lock()
 
 
@@ -90,15 +89,18 @@ def _check_throttle(ip: str) -> None:
     """猜錯太多次就暫時拒絕，避免逐一嘗試所有分享代碼。"""
     now = time.monotonic()
     with _lock:
-        recent_attempts = [attempt_time for attempt_time in _fails[ip] if now - attempt_time < WINDOW]
-        _fails[ip] = recent_attempts
-        if len(recent_attempts) >= MAX_FAILS:
+        expired = [source for source, attempts in _fails.items() if now - attempts[-1] >= WINDOW]
+        for source in expired:
+            del _fails[source]
+        if sum(now - attempt < WINDOW for attempt in _fails.get(ip, [])) >= MAX_FAILS:
             raise HTTPException(429, "嘗試太多次，請 10 分鐘後再試")
 
 
 def _record_fail(ip: str) -> None:
     with _lock:
-        _fails[ip].append(time.monotonic())
+        attempts = _fails.setdefault(ip, [])
+        attempts.append(time.monotonic())
+        del attempts[:-MAX_FAILS]
 
 
 @router.get("/{code}", response_model=RouteOut, summary="用代碼下載家人分享的路線")

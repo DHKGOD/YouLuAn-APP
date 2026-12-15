@@ -3,6 +3,7 @@ package tw.edu.fju.trafficsafety.guardian;
 import android.Manifest;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Bundle;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -58,11 +59,36 @@ public class GuardianPlugin extends Plugin {
         return Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED;
     }
 
+    private boolean canMockLocation() {
+        android.app.AppOpsManager ops = getContext().getSystemService(android.app.AppOpsManager.class);
+        return ops != null && ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_MOCK_LOCATION,
+                android.os.Process.myUid(), getContext().getPackageName()) == android.app.AppOpsManager.MODE_ALLOWED;
+    }
+
+    @PluginMethod
+    public void mockLocationStatus(PluginCall call) {
+        call.resolve(new JSObject().put("allowed", canMockLocation()));
+    }
+
+    @PluginMethod
+    public void openDeveloperSettings(PluginCall call) {
+        try {
+            getActivity().startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException e) {
+            call.reject("請從手機設定開啟開發人員選項");
+        }
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
+        if (Boolean.TRUE.equals(call.getBoolean("mockLocation", false)) && !canMockLocation()) {
+            call.reject("請將有路安選為模擬位置應用程式", "MOCK_LOCATION");
+            return;
+        }
         boolean simulate = call.getArray("simulate") != null;
         // 模擬展示不需要定位權限；實際守護需要
-        if ((!simulate && getPermissionState("location") != PermissionState.GRANTED) || needNotif()) {
+        if (((!simulate || Boolean.TRUE.equals(call.getBoolean("mockLocation", false))) && getPermissionState("location") != PermissionState.GRANTED) || needNotif()) {
             requestAllPermissions(call, "permsCallback");
             return;
         }
@@ -72,7 +98,7 @@ public class GuardianPlugin extends Plugin {
     @PermissionCallback
     private void permsCallback(PluginCall call) {
         boolean simulate = call.getArray("simulate") != null;
-        if (!simulate && getPermissionState("location") != PermissionState.GRANTED) {
+        if ((!simulate || Boolean.TRUE.equals(call.getBoolean("mockLocation", false))) && getPermissionState("location") != PermissionState.GRANTED) {
             call.reject("需要定位權限才能使用守護模式", "NO_LOCATION");
             return;
         }
@@ -88,6 +114,7 @@ public class GuardianPlugin extends Plugin {
         i.putExtra("server", call.getString("server", ""));
         i.putExtra("mode", call.getString("mode", "auto"));
         i.putExtra("elder", call.getBoolean("elder", false));
+        i.putExtra("mockLocation", Boolean.TRUE.equals(call.getBoolean("mockLocation", false)));
         i.putExtra("source", call.getString("source", "guardian"));
         if (call.getArray("simulate") != null) {
             i.putExtra("simulate", call.getArray("simulate").toString());
@@ -96,10 +123,29 @@ public class GuardianPlugin extends Plugin {
             if (call.getArray("simHotspots") != null) i.putExtra("simHotspots", call.getArray("simHotspots").toString());
             if (call.getArray("simSkip") != null) i.putExtra("simSkip", call.getArray("simSkip").toString());
         }
-        ContextCompat.startForegroundService(getContext(), i);
-        JSObject r = new JSObject();
-        r.put("running", true);
-        call.resolve(r);
+        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        java.util.concurrent.atomic.AtomicBoolean replied = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable timeout = () -> {
+            if (!replied.compareAndSet(false, true)) return;
+            getContext().stopService(i);
+            call.reject("背景定位服務未能啟動", "START_TIMEOUT");
+        };
+        i.putExtra("started", new android.os.ResultReceiver(handler) {
+            @Override protected void onReceiveResult(int result, Bundle data) {
+                if (!replied.compareAndSet(false, true)) return;
+                handler.removeCallbacks(timeout);
+                if (result == 1) call.resolve(new JSObject().put("running", true));
+                else if (result == 2) call.reject("請在 Android 開發人員選項中，將有路安選為模擬位置應用程式", "MOCK_LOCATION");
+                else call.reject("無法啟動背景定位", "START_FAILED");
+            }
+        });
+        try {
+            handler.postDelayed(timeout, 8000);
+            ContextCompat.startForegroundService(getContext(), i);
+        } catch (RuntimeException e) {
+            handler.removeCallbacks(timeout);
+            call.reject("無法啟動背景定位", "START_FAILED", e);
+        }
     }
 
     @PluginMethod
@@ -108,6 +154,20 @@ public class GuardianPlugin extends Plugin {
         JSObject r = new JSObject();
         r.put("running", false);
         call.resolve(r);
+    }
+
+    @PluginMethod
+    public void finishWalk(PluginCall call) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            GuardianService service = GuardianService.instance;
+            if (service == null || !"walk".equals(service.status().optString("source"))) {
+                call.resolve(new JSObject().put("taken", false));
+                return;
+            }
+            double distance = service.status().optDouble("simDist", 0);
+            service.stopSelf();
+            call.resolve(new JSObject().put("taken", true).put("distance", distance));
+        });
     }
 
     @PluginMethod
@@ -195,6 +255,22 @@ public class GuardianPlugin extends Plugin {
         JSObject r = new JSObject();
         r.put("overlay", IslandOverlay.allowed(getContext()));
         call.resolve(r);
+    }
+
+    @PluginMethod
+    public void openDirections(PluginCall call) {
+        android.net.Uri uri = android.net.Uri.parse(call.getString("url", ""));
+        if (!"https".equals(uri.getScheme()) || !"www.google.com".equals(uri.getHost()) ||
+                !"/maps/dir/".equals(uri.getPath())) {
+            call.reject("路線網址不正確");
+            return;
+        }
+        try {
+            getActivity().startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            call.resolve(new JSObject().put("app", "maps"));
+        } catch (android.content.ActivityNotFoundException error) {
+            call.reject("找不到可開啟 Google 地圖的 App");
+        }
     }
 
     /**

@@ -2,7 +2,7 @@
 
 ## 下載與使用
 
-- **Android**｜下載 [有路安 0.2.5 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.5/YouLuAn-0.2.5.apk)。安裝後向管理者索取完整伺服器位址，在 App 按「測試並儲存」。
+- **Android**｜下載 [有路安 0.2.10 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.10/YouLuAn-0.2.10.apk)。安裝後向管理者索取完整伺服器位址，在 App 按「測試並儲存」。
 - **網頁版**｜手機、平板或電腦都能開啟。用瀏覽器開啟管理者提供的完整網站位址，即可看地圖、排行、路口體檢、AI 與家人路線。允許定位後可在網頁開著時收到危險路口提醒。切到背景或鎖屏會暫停網頁定位與模擬，Android App 可另外啟用背景守護。
 - **自行部署**｜完成首次資料庫與網站建置後，Windows 主機可用「啟動兩個版本.cmd」啟動共用外出服務。操作見[外出連線說明](docs/remote-access.md)。
 

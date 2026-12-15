@@ -25,6 +25,8 @@ async function openApp(page) {
     localStorage.removeItem('route')
   })
   await page.goto('/')
+  await expect(page.locator('.route-q')).toContainText('搜尋地點或規劃路線')
+  await page.locator('[data-act="demo"]').click()
   await expect(page.locator('.hs-list .hs-cell').first()).toBeVisible()
 }
 
@@ -218,9 +220,9 @@ test('規劃路線：目前位置（台北車站）→ 搜尋「苗栗車站」�
   const subs = await page.locator('.hs-list .cell-sub').allTextContents()
   const km = subs.map((s) => { const m = s.match(/距起點 ([\d.]+) (公里|公尺)/); return m[2] === '公里' ? +m[1] * 1000 : +m[1] })
   expect(km).toEqual([...km].sort((a, b) => a - b))
-  // 重新整理後路線要保留
+  // 重新開啟時不預填上一次的目的地
   await page.reload()
-  await expect(page.locator('.route-q')).toContainText('苗栗')
+  await expect(page.locator('.route-q')).toContainText('搜尋地點或規劃路線')
   // 回到 Demo 路線
   await page.locator('[data-act="demo"]').click()
   await expect(page.locator('.route-q')).toContainText('輔仁大學')
@@ -525,18 +527,14 @@ test('設定：測試連線、錯誤位址、後台筆數與資料表關係', as
   await expect(root.locator('.cell', { hasText: '當事人' }).locator('.cell-value')).toHaveText(/\d{3},\d{3}/)
 })
 
-test('背景守護：網頁版顯示說明、設定頁可選交通方式', async ({ page }) => {
+test('背景守護：網頁版顯示說明、定位提醒不需選交通方式', async ({ page }) => {
   await openApp(page)
   await page.locator('.fab[data-act="guardian"]').click()
   await expect(page.locator('.toast', { hasText: '需要安裝 Android App' }).last()).toBeVisible()
   await expect(page.locator('.guardian-pill')).toBeHidden()
   await page.locator('[data-tab="settings"]').click()
   const root = page.locator('[data-root="settings"]')
-  await expect(root.locator('.g-mode')).toHaveText('自動判斷（依速度）')
-  await root.locator('[data-gmode]').click()
-  await page.locator('.as-btn', { hasText: '搭公車／捷運' }).click()
-  await expect(root.locator('.g-mode')).toContainText('搭公車')
-  expect(await page.evaluate(() => localStorage.getItem('guardianMode'))).toBe('transit')
+  await expect(root.locator('[data-gmode]')).toHaveCount(0)
   await root.locator('[data-gtest]').click()
   await expect(page.locator('.toast', { hasText: '需要安裝 Android App' }).last()).toBeVisible()
   // 設定頁顯示的是 App 實際使用的情境預測模型（Codex 審查 #5）

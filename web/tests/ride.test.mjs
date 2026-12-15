@@ -112,3 +112,18 @@ test('回傳路線未連接目的地時保留原路', async () => {
   assert.equal(d.sent.length, 1)
   assert.equal(d.applied.length, 0)
 })
+
+import { createApproach } from '../src/ride.js'
+
+test('逐步走近路口，只接受前方同方向候選，不報隔街或身後', () => {
+  const path = createApproach()
+  const point = m => ({ latitude: 25 + m / 111320, longitude: 121, accuracy: 5 })
+  let current = path(point(0), 0)
+  const road = { lat: point(50).latitude, lon: 121 }
+  assert.equal(current.accepts(road), false)
+  for (let i = 1; i <= 6; i++) current = path(point(i), i * 1000)
+  assert.equal(current.accepts(road), true)
+  assert.equal(current.accepts({ ...road, lon: 121.0003 }), false)
+  assert.equal(current.accepts({ ...road, lat: point(-20).latitude }), false)
+  assert.equal(path({ ...point(7), accuracy: 50 }, 7000).accepts(road), false)
+})

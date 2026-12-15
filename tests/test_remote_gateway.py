@@ -1,4 +1,6 @@
 """外出入口的存取限制；使用假後端，不連資料庫或外部通道。"""
+import asyncio
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -64,6 +66,18 @@ def test_unknown_browser_origin_is_rejected(gateway):
     assert requests == []
 
 
+def test_only_share_lookup_forwards_the_validated_tunnel_ip(gateway):
+    client, requests = gateway
+    headers = {"CF-Connecting-IP": "192.0.2.5", "X-Forwarded-For": "192.0.2.101"}
+    assert client.get(f"/{KEY}/api/routes/ABCDEF", headers=headers).status_code == 200
+    assert requests[-1].headers["X-Forwarded-For"] == "192.0.2.5"
+    assert client.get(f"/{KEY}/api/hotspots/top", headers=headers).status_code == 200
+    assert "X-Forwarded-For" not in requests[-1].headers
+    headers["CF-Connecting-IP"] = "192.0.2.5, 192.0.2.7"
+    assert client.get(f"/{KEY}/api/routes/ABCDEF", headers=headers).status_code == 200
+    assert "X-Forwarded-For" not in requests[-1].headers
+
+
 def test_route_json_and_request_limits(gateway):
     client, requests = gateway
     result = client.post(f"/{KEY}/api/routes", json={"lat": 25, "lon": 121})
@@ -108,8 +122,50 @@ def test_rate_limit_does_not_forward_excess_requests():
     with TestClient(create_gateway(KEY, transport=httpx.MockTransport(backend), rate_limit=2)) as client:
         for _ in range(2):
             assert client.get(f"/{KEY}/api/meta").status_code == 200
+        limited = client.get(f"/{KEY}/api/meta")
+        assert limited.status_code == 429
+        assert 1 <= int(limited.headers["retry-after"]) <= 60
+        # 同一個 IP 的網頁和 App 共用額度，別的網路仍然能使用。
+        assert client.get(f"/{KEY}/api/meta", headers={"CF-Connecting-IP": "192.0.2.5"}).status_code == 200
         assert client.get(f"/{KEY}/api/meta").status_code == 429
-        assert len(requests) == 2
+        assert len(requests) == 3
+
+
+def test_slow_external_search_leaves_capacity_for_hotspot_queries():
+    async def run():
+        entered = 0
+        searching = asyncio.Event()
+        release = asyncio.Event()
+
+        async def backend(request):
+            nonlocal entered
+            if request.url.path == "/api/geo/search":
+                entered += 1
+                if entered == 3:
+                    searching.set()
+                await release.wait()
+            return httpx.Response(200, json=[])
+
+        app = create_gateway(KEY, transport=httpx.MockTransport(backend))
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://testserver") as client:
+                search = f"/{KEY}/api/geo/search?q=test"
+                tasks = [asyncio.create_task(client.get(search)) for _ in range(3)]
+                try:
+                    await asyncio.wait_for(searching.wait(), timeout=2)
+                    busy = await client.get(search)
+                    assert busy.status_code == 503 and busy.headers["retry-after"] == "2"
+                    for origin in ("http://testserver", "https://localhost"):
+                        result = await client.get(f"/{KEY}/api/hotspots/top", headers={"Origin": origin})
+                        assert result.status_code == 200
+                        assert result.headers["access-control-allow-origin"] == origin
+                finally:
+                    release.set()
+                    assert all(result.status_code == 200 for result in await asyncio.gather(*tasks))
+                assert (await client.get(search)).status_code == 200
+
+    asyncio.run(run())
 
 
 def test_gateway_cannot_become_an_arbitrary_remote_proxy():

@@ -1,0 +1,181 @@
+.emergency-guide {
+  --rescue-accent: #a62b38;
+  --police-accent: #245c91;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding-inline: 20px;
+  color: var(--label);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .emergency-guide {
+    --rescue-accent: #ffa8ac;
+    --police-accent: #a8cbf4;
+  }
+}
+
+:root[data-theme="dark"] .emergency-guide {
+  --rescue-accent: #ffa8ac;
+  --police-accent: #a8cbf4;
+}
+
+.emergency-actions,
+.emergency-card,
+.emergency-steps,
+.emergency-footer {
+  flex: none;
+}
+
+.emergency-actions {
+  padding-top: 6px;
+}
+
+.emergency-guide h2,
+.emergency-guide h3,
+.emergency-guide p,
+.emergency-guide ul {
+  margin: 0;
+}
+
+.emergency-actions h2 {
+  font-size: clamp(25px, 6vw, 32px);
+  font-weight: 750;
+  line-height: 1.18;
+  margin-bottom: 8px;
+}
+
+.emergency-guide p {
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.emergency-guide p + p {
+  margin-top: 6px;
+}
+
+.emergency-calls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0 9px;
+}
+
+.emergency-call {
+  color: var(--dial-accent);
+  background: color-mix(in srgb, var(--dial-accent) 10%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--dial-accent) 22%, var(--card));
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12px 15px;
+  min-height: 78px;
+  text-decoration: none;
+}
+
+.emergency-call.rescue {
+  --dial-accent: var(--rescue-accent);
+}
+
+.emergency-call.police {
+  --dial-accent: var(--police-accent);
+}
+
+.emergency-call strong {
+  font-family: var(--font-rounded);
+  font-size: 34px;
+  font-weight: 750;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.emergency-call span {
+  font-size: 14px;
+  margin-top: 5px;
+  font-weight: 650;
+}
+
+.emergency-guide .emergency-note,
+.emergency-guide .emergency-error,
+.emergency-footer {
+  font-size: 13px;
+}
+
+.emergency-note {
+  color: var(--label-2);
+}
+
+.emergency-error {
+  color: var(--rescue-accent);
+}
+
+.emergency-card {
+  background: var(--card);
+  border-radius: var(--radius);
+}
+
+.emergency-report {
+  padding: 14px 16px;
+}
+
+.emergency-report h2,
+.emergency-steps h2 {
+  font-size: 17px;
+  margin-bottom: 6px;
+  font-weight: 700;
+}
+
+.emergency-steps h2 {
+  margin-bottom: 8px;
+}
+
+.emergency-step {
+  padding: 12px 16px;
+}
+
+.emergency-step + .emergency-step {
+  border-top: 1px solid var(--sep);
+}
+
+.emergency-step h3 {
+  font-size: 15px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.emergency-footer {
+  color: var(--label-2);
+  line-height: 1.6;
+}
+
+.emergency-footer ul {
+  padding-inline-start: 18px;
+  margin-top: 6px;
+}
+
+.emergency-footer a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+
+.emergency-footer details {
+  background: var(--card);
+  border-radius: var(--radius);
+  color: var(--label);
+  padding: 4px 14px;
+  margin-top: 14px;
+}
+
+.emergency-footer summary {
+  cursor: pointer;
+  padding: 10px 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.emergency-footer details a {
+  margin: 10px 0;
+  text-decoration: none;
+}

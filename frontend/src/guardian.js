@@ -6,14 +6,6 @@ import { elderMode } from './family.js'
 
 const Native = registerPlugin('Guardian')
 
-export const GUARDIAN_MODES = [
-  { value: 'auto', label: '自動判斷（依速度）' },
-  { value: 'foot', label: '步行', icon: 'walk' },
-  { value: 'bike', label: '騎機車／自行車', icon: 'bike' },
-  { value: 'car', label: '開車', icon: 'car' },
-  { value: 'transit', label: '搭公車／捷運（不提醒）' },
-]
-
 export const guardianState = {
   running: false,
   simulating: false,
@@ -32,23 +24,15 @@ function updateGuardianState(status) {
   emit('guardian', guardianState)
 }
 
-export function guardianMode() {
-  try {
-    return localStorage.getItem('guardianMode') || 'auto'
-  } catch {
-    return 'auto'
-  }
-}
-export function setGuardianMode(mode) {
-  try {
-    localStorage.setItem('guardianMode', mode)
-  } catch {
-    /* ignore */
-  }
-  if (guardianState.running && !guardianState.simulating) startGuardian() // 套用新的交通方式
+export const guardianAvailable = () => isNative()
+
+export async function mockLocationAllowed() {
+  return (await Native.mockLocationStatus()).allowed
 }
 
-export const guardianAvailable = () => isNative()
+export function openDeveloperSettings() {
+  return Native.openDeveloperSettings()
+}
 
 // 守護中切換長輩模式：重新啟動服務讓新的提醒距離與語速生效（Codex 審查）。展示模擬不受影響。
 on((type) => {
@@ -58,15 +42,20 @@ on((type) => {
 
 export async function initGuardian() {
   if (!isNative()) return
-  await Native.addListener('guardianStatus', updateGuardianState)
-  updateGuardianState(await Native.status())
+  let received = false
+  await Native.addListener('guardianStatus', status => {
+    received = true
+    updateGuardianState(status)
+  })
+  const status = await Native.status()
+  if (!received) updateGuardianState(status)
 }
 
 /** 開始守護。simulate 為路線座標時，服務會沿路線模擬移動（展示用，平板沒有 GPS 也能用）。 */
-export async function startGuardian({ simulate, simSpeed, mode } = {}) {
+export async function startGuardian({ simulate, simSpeed, mode, mockLocation = false } = {}) {
   if (!isNative()) throw new Error('背景守護需要安裝 Android App')
-  const options = { server: getServer(), mode: mode || guardianMode(), elder: elderMode() }
-  if (simulate) Object.assign(options, { simulate, simSpeed: simSpeed || 6 })
+  const options = { server: getServer(), mode: mode || 'auto', elder: elderMode() }
+  if (simulate) Object.assign(options, { simulate, simSpeed: simSpeed || 6, mockLocation, source: mockLocation ? 'mock-navigation' : 'guardian' })
   const status = await Native.start(options)
   updateGuardianState({ ...status, simulating: !!simulate })
   return status
@@ -123,14 +112,22 @@ export async function handoffWalk({ points, speed, mode, hotspots, skip }) {
 /** App 回到前景：取回背景模擬的進度並停止服務。回傳背景走了幾公尺；服務已走完（自動結束）時回傳 null。 */
 export async function takeBackWalk() {
   if (!isNative()) return 0
-  const status = await Native.status()
-  if (!status.running || status.source !== 'walk') return null
-  await stopGuardian()
-  return status.simDist || 0
+  const result = await Native.finishWalk()
+  return result.taken ? result.distance : null
 }
 
 /** 導航護航：打開 Google 地圖導航到 dest（{lat, lon}），mode：foot / bike / car。 */
-export async function openNavigation(dest, mode) {
+export async function openNavigation(dest, mode, origin) {
+  if (mode === 'moto' || mode === 'bike') {
+    const params = new URLSearchParams({
+      api: '1', destination: `${dest.lat},${dest.lon}`, travelmode: mode === 'moto' ? 'two-wheeler' : 'bicycling',
+    })
+    if (origin && !origin.here) params.set('origin', `${origin.lat},${origin.lon}`)
+    const url = 'https://www.google.com/maps/dir/?' + params
+    if (isNative()) return Native.openDirections({ url })
+    window.open(url, '_blank', 'noopener')
+    return { app: 'web' }
+  }
   if (!isNative()) {
     window.open(
       `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lon}&travelmode=${

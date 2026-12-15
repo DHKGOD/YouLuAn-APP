@@ -87,8 +87,10 @@ public class GuardianService extends Service {
     private double lastLat = Double.NaN, lastLon = Double.NaN;
     private long lastStatusAt;
     private String lastAlertText = "";
-    private boolean highAccuracy;
-    private Location previousFix, possibleJump;
+    private String pendingSpeech;
+    private long speechAt, requestedAt;
+    private boolean speechInitialized;
+    private Location previousFix, possibleJump, displayedFix;
     private int lastAlertId;
     private IslandOverlay island;
     private EscortBubble bubble;   // 導航護航浮動小圖示（有懸浮權限時常駐）
@@ -100,6 +102,11 @@ public class GuardianService extends Service {
     private double simSpeed = 1.4, simDist;
     private double[] simCum;
     private Runnable simTick;
+    private boolean phoneSimulation;
+    private int simulationRun;
+    // 跨服務重啟也要先退出上一輪模擬，再開啟下一輪。
+    private static com.google.android.gms.tasks.Task<Void> mockModeChange =
+            com.google.android.gms.tasks.Tasks.forResult(null);
     private String source = "guardian";    // guardian：背景守護；walk：App 內模擬行走切到背景時接手
     private boolean fixedHotspots;          // 使用 App 傳來的路線危險路口，不向伺服器下載
 
@@ -113,7 +120,10 @@ public class GuardianService extends Service {
     static void setAppVisible(boolean visible) {
         appVisible = visible;
         GuardianService s = instance;
-        if (s != null && s.bubble != null) s.bubble.setHidden(visible);
+        if (s != null && s.bubble != null) {
+            s.bubble.setHidden(visible);
+            if (!visible && "bubble".equals(alertPrefs(s).getString("style", "bubble"))) s.bubble.show();
+        }
     }
 
     @Override
@@ -126,19 +136,29 @@ public class GuardianService extends Service {
         bubble.setHidden(appVisible);
         fused = LocationServices.getFusedLocationProviderClient(this);
         tts = new TextToSpeech(this, status -> {
+            if (instance != this || tts == null) return;
+            speechInitialized = true;
             if (status == TextToSpeech.SUCCESS) {
                 int r = tts.setLanguage(Locale.TAIWAN);
-                ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
+                if (r < 0) r = tts.setLanguage(Locale.CHINESE);
+                ttsReady = r >= 0;
                 tts.setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 會暫時壓低其他 App（如導航）的聲音
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
             }
+            if (pendingSpeech != null && System.currentTimeMillis() - speechAt < 6000)
+                speak(pendingSpeech);
+            pendingSpeech = null;
         });
         loadCache();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && "stop-mock-navigation".equals(intent.getAction())) {
+            if (phoneSimulation) stopSelf();
+            return START_NOT_STICKY;
+        }
         Notification n = statusNotification("守護中", "正在取得位置…");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(ID_STATUS, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
@@ -156,32 +176,40 @@ public class GuardianService extends Service {
             source = intent.getStringExtra("source") != null ? intent.getStringExtra("source") : "guardian";
             applyFixedHotspots(intent.getStringExtra("simHotspots"), intent.getStringExtra("simSkip"));
             stopSimulation();
+            phoneSimulation = intent.getBooleanExtra("mockLocation", false);
             lastLat = lastLon = Double.NaN;
-            previousFix = possibleJump = null;
+            previousFix = possibleJump = displayedFix = null;
+            engine.resetDirection();
             lastStatusAt = 0;
             if (sim != null && !sim.isEmpty()) {
                 if (callback != null) {
                     fused.removeLocationUpdates(callback);
                     callback = null;
                 }
-                startSimulation(sim);
-            } else startLocationUpdates(false);
+                startSimulation(sim, intent.getParcelableExtra("started"));
+            } else startLocationUpdates();
         } else {
             // 系統回收後以 START_STICKY 重新建立服務時 intent 為 null（Codex 審查 #1）：
             // 從儲存的設定恢復實際定位守護；展示模擬沒有意義，直接結束，避免顯示「守護中」卻沒有在定位
             if (sp.getBoolean("simulating", false)) {
+                if (sp.getBoolean("phoneSimulation", false))
+                    mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(false));
                 stopSelf();
                 return START_NOT_STICKY;
             }
             engine.setUserMode(sp.getString("mode", "auto"));
             elder = sp.getBoolean("elder", false);
-            startLocationUpdates(false);
+            startLocationUpdates();
         }
         // 長輩模式：提醒距離 ×1.3、語音放慢
         applyAlertPrefs();
         if (tts != null) tts.setSpeechRate(elder ? 0.85f : 1.0f);
-        sp.edit().putBoolean("simulating", simRoute != null).apply();
-        bubble.show();
+        sp.edit().putBoolean("simulating", simRoute != null).putBoolean("phoneSimulation", phoneSimulation).apply();
+        if ("bubble".equals(alertPrefs(this).getString("style", "bubble"))) bubble.show();
+        if (intent != null && !phoneSimulation) {
+            android.os.ResultReceiver started = intent.getParcelableExtra("started");
+            if (started != null) started.send(callback != null || simRoute != null ? 1 : 0, null);
+        }
         publish();
         return START_STICKY;
     }
@@ -214,18 +242,17 @@ public class GuardianService extends Service {
     // ---------------------------------------------------------------- 定位
 
     @SuppressLint("MissingPermission") // 外掛啟動服務前已確認定位權限
-    private void startLocationUpdates(boolean high) {
+    private void startLocationUpdates() {
         if (callback != null) fused.removeLocationUpdates(callback);
-        highAccuracy = high;
-        LocationRequest req = new LocationRequest.Builder(high ? Priority.PRIORITY_HIGH_ACCURACY : Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-                high ? 3000 : 10000).setMinUpdateDistanceMeters(high ? 3 : 15).build();
+        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000)
+                .setMinUpdateIntervalMillis(500).setMinUpdateDistanceMeters(0)
+                .setMaxUpdateAgeMillis(0).setWaitForAccurateLocation(false).build();
         callback = new LocationCallback() {
             @Override
             public void onLocationResult(@NonNull LocationResult result) {
                 if (callback != this) return;
                 Location l = result.getLastLocation();
                 if (l == null || !l.hasAccuracy() || l.getAccuracy() > 60) {
-                    if (!highAccuracy) startLocationUpdates(true);
                     return;
                 }
                 long age = android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos();
@@ -238,12 +265,19 @@ public class GuardianService extends Service {
                 }
                 previousFix = l;
                 possibleJump = null;
-                onPosition(l.getLatitude(), l.getLongitude(), l.hasSpeed() ? l.getSpeed() : -1);
+                // GPS 靜止時也會晃動。保留上一筆顯示位置，直到位移超過精度容差。
+                if (displayedFix == null || l.distanceTo(displayedFix) >=
+                        GuardianEngine.movementThreshold(displayedFix.getAccuracy(), l.getAccuracy(), l.hasSpeed() ? l.getSpeed() : -1)) {
+                    displayedFix = l;
+                }
+                onPosition(displayedFix.getLatitude(), displayedFix.getLongitude(), l.hasSpeed() ? l.getSpeed() : -1);
+                publish();
             }
         };
         try {
             fused.requestLocationUpdates(req, callback, Looper.getMainLooper());
         } catch (SecurityException e) {
+            callback = null;
             Log.w(TAG, "沒有定位權限", e);
             stopSelf();
         }
@@ -256,18 +290,16 @@ public class GuardianService extends Service {
     }
 
     private void onPosition(double lat, double lon, double speed) {
+        double fromLat = lastLat, fromLon = lastLon;
         lastLat = lat;
         lastLon = lon;
         maybeReload(lat, lon);
         long now = System.currentTimeMillis();
-        GuardianEngine.Alert a = engine.onLocation(lat, lon, speed, now);
-        if (a != null) alert(a);
-        // 離最近的危險路口 600 m 內才用高精度定位（省電）
-        if (simRoute == null) {
-            Object[] nb = engine.nearest(lat, lon);
-            boolean near = nb != null && (double) nb[1] < 600;
-            if (near != highAccuracy) startLocationUpdates(near);
-        }
+        if (simRoute != null) {
+            double heading = Math.toDegrees(Math.atan2((lon - fromLon) * Math.cos(Math.toRadians(lat)), lat - fromLat));
+            GuardianEngine.Alert a = engine.onGps(lat, lon, speed, now, 5, heading, h -> levelPasses(this, h.level));
+            if (a != null) alert(a);
+        } else checkGps();
         if (now - lastStatusAt > 3000) {
             lastStatusAt = now;
             updateStatus(lat, lon, speed);
@@ -276,7 +308,7 @@ public class GuardianService extends Service {
 
     // ---------------------------------------------------------------- 模擬（展示用）
 
-    private void startSimulation(String json) {
+    private void startSimulation(String json, android.os.ResultReceiver started) {
         try {
             JSONArray arr = new JSONArray(json);
             simRoute = new ArrayList<>();
@@ -284,33 +316,83 @@ public class GuardianService extends Service {
                 JSONArray p = arr.getJSONArray(i);
                 simRoute.add(new double[]{p.getDouble(0), p.getDouble(1)});
             }
+            if (simRoute.size() < 2) throw new IllegalArgumentException("路線需要至少兩點");
             simCum = new double[simRoute.size()];
             for (int i = 1; i < simRoute.size(); i++) {
                 double[] a = simRoute.get(i - 1), b = simRoute.get(i);
                 simCum[i] = simCum[i - 1] + GuardianEngine.distance(a[0], a[1], b[0], b[1]);
             }
+            if (!(simCum[simCum.length - 1] > 0)) throw new IllegalArgumentException("路線長度必須大於零");
             simDist = 0;
             simTick = new Runnable() {
                 @Override public void run() {
+                    if (simTick != this || simRoute == null) return;
                     simDist += simSpeed * SIM_TICK_MS / 1000.0;
                     double total = simCum[simCum.length - 1];
                     if (simDist >= total) {
                         double[] end = simRoute.get(simRoute.size() - 1);
+                        if (phoneSimulation) {
+                            int run = simulationRun;
+                            sendMockPosition(end, 0).addOnCompleteListener(task -> {
+                                if (simulationRun == run) stopSelf();
+                            });
+                        }
                         onPosition(end[0], end[1], 0);
                         speak("模擬結束，已抵達目的地");
-                        stopSelf();
+                        if (!phoneSimulation) stopSelf();
                         return;
                     }
                     double[] p = positionAt(simDist);
                     onPosition(p[0], p[1], simSpeed);
-                    main.postDelayed(this, SIM_TICK_MS);
+                    if (!phoneSimulation) {
+                        main.postDelayed(this, SIM_TICK_MS);
+                        return;
+                    }
+                    int run = simulationRun;
+                    sendMockPosition(p, simSpeed).addOnCompleteListener(task -> {
+                        if (run != simulationRun) return;
+                        if (task.isSuccessful()) main.postDelayed(this, SIM_TICK_MS);
+                        else stopSelf();
+                    });
                 }
             };
-            main.post(simTick);
+            if (!phoneSimulation) {
+                main.post(simTick);
+                return;
+            }
+            int run = simulationRun;
+            mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(true));
+            mockModeChange.continueWithTask(task -> {
+                if (!task.isSuccessful() || run != simulationRun) return task;
+                return sendMockPosition(simRoute.get(0), 0);
+            }).addOnCompleteListener(task -> {
+                if (run != simulationRun) return;
+                if (!task.isSuccessful()) {
+                    if (started != null) started.send(2, null);
+                    stopSelf();
+                    return;
+                }
+                NotificationManagerCompat.from(this).notify(ID_STATUS,
+                        statusNotification("Google 地圖模擬導航中", "通知列可停止模擬定位"));
+                if (started != null) started.send(1, null);
+                main.postDelayed(simTick, SIM_TICK_MS);
+            });
         } catch (Exception e) {
             Log.w(TAG, "模擬路線格式錯誤", e);
-            startLocationUpdates(false);
+            if (started != null) started.send(0, null);
+            stopSelf();
         }
+    }
+
+    private com.google.android.gms.tasks.Task<Void> sendMockPosition(double[] point, double speed) {
+        Location location = new Location("fused");
+        location.setLatitude(point[0]);
+        location.setLongitude(point[1]);
+        location.setAccuracy(5f);
+        location.setSpeed((float) speed);
+        location.setTime(System.currentTimeMillis());
+        location.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos());
+        return fused.setMockLocation(location);
     }
 
     private double[] positionAt(double d) {
@@ -323,6 +405,11 @@ public class GuardianService extends Service {
     }
 
     private void stopSimulation() {
+        simulationRun++;
+        if (phoneSimulation) {
+            phoneSimulation = false;
+            mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(false));
+        }
         if (simTick != null) main.removeCallbacks(simTick);
         simTick = null;
         simRoute = null;
@@ -354,10 +441,22 @@ public class GuardianService extends Service {
         }
     }
 
+    private void checkGps() {
+        Location l = previousFix;
+        if (l == null || instance != this || simRoute != null ||
+                android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 5_000_000_000L) return;
+        GuardianEngine.Alert a = engine.onGps(lastLat, lastLon,
+                l.hasSpeed() ? l.getSpeed() : -1, System.currentTimeMillis(), l.getAccuracy(),
+                l.hasBearing() ? l.getBearing() : Double.NaN, h -> levelPasses(this, h.level));
+        if (a != null) alert(a);
+    }
+
     private void maybeReload(double lat, double lon) {
         if (loading || server.isEmpty() || fixedHotspots) return;
         boolean far = Double.isNaN(loadLat) || GuardianEngine.distance(lat, lon, loadLat, loadLon) > RELOAD_KM * 1000;
-        if (!far && engine.size() > 0) return;
+        long now = System.currentTimeMillis();
+        if ((!far && now - requestedAt < 60000) || now - requestedAt < 5000) return;
+        requestedAt = now;
         loading = true;
         io.execute(() -> {
             try {
@@ -372,14 +471,19 @@ public class GuardianService extends Service {
                     while ((line = r.readLine()) != null) sb.append(line);
                 }
                 JSONArray arr = new JSONObject(sb.toString()).getJSONArray("hotspots");
-                engine.setHotspots(parse(arr));
-                loadLat = lat;
-                loadLon = lon;
-                getSharedPreferences("guardian", MODE_PRIVATE).edit().putString("cache", arr.toString()).apply();
+                List<GuardianEngine.Hotspot> nearby = parse(arr);
+                main.post(() -> {
+                    if (instance != this || fixedHotspots) return;
+                    engine.setHotspots(nearby);
+                    loadLat = lat;
+                    loadLon = lon;
+                    getSharedPreferences("guardian", MODE_PRIVATE).edit().putString("cache", arr.toString()).apply();
+                    checkGps();
+                });
             } catch (Exception e) {
                 Log.w(TAG, "下載危險路口失敗，使用快取", e);
             } finally {
-                loading = false;
+                main.post(() -> loading = false);
             }
         });
     }
@@ -460,7 +564,8 @@ public class GuardianService extends Service {
                 .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
                 .setColor(0xFFFF3B30)
                 .setVibrate(vib ? new long[]{0, 350, 150, 350} : null)
-                .setSilent(!snd && !vib)
+                .setOnlyAlertOnce(true)
+                .setSilent(!banner || (!snd && !vib))
                 .setAutoCancel(true)
                 .setTimeoutAfter(20000)
                 // 指定獨立群組：避免被系統和常駐通知自動合併（合併後會降成低重要性、不會彈出橫幅）
@@ -543,11 +648,18 @@ public class GuardianService extends Service {
 
     private void speak(String s) {
         if (!alertPrefs(this).getBoolean("voice", true)) return; // 設定關閉語音播報
+        if (!speechInitialized) {
+            pendingSpeech = s;
+            speechAt = System.currentTimeMillis();
+            return;
+        }
         if (tts != null && ttsReady) {
             tts.setSpeechRate(elder ? 0.85f : 1.0f); // TTS 初始化完成後才會生效，所以每次播報前設定
             Bundle p = new Bundle();
-            tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, "guardian-" + System.currentTimeMillis());
+            if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, "guardian-" + System.currentTimeMillis())
+                    == TextToSpeech.SUCCESS) return;
         }
+        android.widget.Toast.makeText(this, "無法播報，請檢查中文語音引擎", android.widget.Toast.LENGTH_SHORT).show();
     }
 
     // ---------------------------------------------------------------- 狀態列與狀態回報
@@ -561,14 +673,14 @@ public class GuardianService extends Service {
         String body = nb == null ? "附近沒有危險路口資料" :
                 "最近：" + ((GuardianEngine.Hotspot) nb[0]).name + "（" + Math.round((double) nb[1]) + " 公尺）";
         try {
-            String head = "walk".equals(source) ? "模擬" + modeText + "中（背景執行）" : "守護中・" + modeText + (simRoute != null ? "（展示模擬）" : "");
+            String head = phoneSimulation ? "Google 地圖模擬導航中" : "walk".equals(source) ? "模擬" + modeText + "中（背景執行）" : "守護中・" + modeText + (simRoute != null ? "（展示模擬）" : "");
             NotificationManagerCompat.from(this).notify(ID_STATUS, statusNotification(head, body));
         } catch (SecurityException ignored) { }
         publish();
     }
 
     private Notification statusNotification(String title, String text) {
-        return new NotificationCompat.Builder(this, CH_STATUS)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CH_STATUS)
                 .setSmallIcon(R.drawable.ic_stat_guardian)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -578,8 +690,13 @@ public class GuardianService extends Service {
                 .setGroup("guardian_status")
                 .setColor(0xFF0A84FF)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-                .setContentIntent(openApp(this))
-                .build();
+                .setContentIntent(openApp(this));
+        if (phoneSimulation) {
+            Intent stop = new Intent(this, GuardianService.class).setAction("stop-mock-navigation");
+            PendingIntent action = PendingIntent.getService(this, 207, stop, PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(R.drawable.ic_stat_guardian, "停止模擬定位", action);
+        }
+        return builder.build();
     }
 
     static PendingIntent openApp(Context ctx) {
@@ -595,6 +712,9 @@ public class GuardianService extends Service {
             if (simRoute != null) o.put("simDist", simDist); // App 回到前景時，模擬行走從這裡接續
             if (!Double.isNaN(lastLat)) {
                 o.put("lat", lastLat).put("lon", lastLon);
+                if (simRoute == null && previousFix != null) {
+                    o.put("fixTime", previousFix.getTime()).put("accuracy", previousFix.getAccuracy());
+                }
                 Object[] nb = engine.nearest(lastLat, lastLon);
                 if (nb != null) o.put("nearest", ((GuardianEngine.Hotspot) nb[0]).name).put("nearestM", Math.round((double) nb[1]));
             }

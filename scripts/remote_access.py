@@ -125,6 +125,7 @@ def run():
             api = subprocess.Popen([
                 sys.executable, "-m", "uvicorn", "backend.app.main:app",
                 "--host", "127.0.0.1", "--port", str(REMOTE_API_PORT), "--no-access-log",
+                "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1",
                 "--loop", "backend.app.runtime:windows_selector_loop" if os.name == "nt" else "auto"
             ], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=api_log, stderr=subprocess.STDOUT, **flags())
             for _ in range(60):

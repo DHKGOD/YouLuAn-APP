@@ -180,18 +180,38 @@
   color: var(--label-2);
 }
 /* 搜尋列右邊的 ✕：清除路線進入探索模式（沒有路線時不顯示） */
+.search-field.ap-search {
+  padding: 0 2px 0 14px;
+  gap: 0;
+}
+.ap-plan {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  color: inherit;
+}
 .ap-clear {
-  flex: none;
+  flex: 0 0 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  touch-action: manipulation;
+}
+.ap-clear > span {
+  display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
-  margin-right: -4px;
   background: var(--label-3);
   color: var(--bg);
-  font-size: 12px;
+  pointer-events: none;
 }
+.ap-clear:active > span { background: var(--label-2); }
 .map-page.exploring .ap-clear {
   display: none;
 }
@@ -737,14 +757,15 @@
   opacity: 0.22;
   animation: pulse-ring 2.6s ease-out infinite;
 }
-/* 起點：藍點白圈；終點：紅色圓形圖釘 */
+/* 起點：灰色菱形；終點：紅色圓形圖釘 */
 .start-dot {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #0a84ff;
-  border: 3.5px solid #fff;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35), 0 0 0 6px rgba(10, 132, 255, 0.18);
+  width: 14px;
+  height: 14px;
+  margin: 3px;
+  border-radius: 3px;
+  transform: rotate(45deg);
+  background: #525b66;
+  border: 2px solid #fff;
 }
 .end-pin {
   width: 30px;
@@ -1319,3 +1340,19 @@ body:not(:has(.tab-root.active .map-page:not(.cover))) :is(.walk-panel, .alert-f
   background: var(--blue);
   color: #fff;
 }
+
+/* 路線起點與定位點外觀相同，定位時只顯示移動中的那一個。 */
+#map:has(.me-dot) .start-dot { visibility: hidden; }
+
+.nav-row { display: flex; align-items: center; justify-content: space-between; }
+.nav-start {
+  min-height: 44px;
+  margin: -7px 0;
+  padding: 0 10px;
+  color: var(--blue);
+  font-size: 16px;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.nav-start[aria-pressed="true"] { color: var(--red); }
+.ap-quick [aria-pressed="true"] b { color: var(--teal); }

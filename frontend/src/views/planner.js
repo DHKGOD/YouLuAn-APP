@@ -1,29 +1,12 @@
-// 規劃路線：起點（目前位置或搜尋）、終點（搜尋）；交通方式預設依距離自動決定（可改）；類似 Apple 地圖的路線面板
+// 用起點、終點和交通方式選擇對應的路線。
 import { Geolocation } from '@capacitor/geolocation'
 import { api } from '../api.js'
 import { icon } from '../icons.js'
+import { openNavigation } from '../guardian.js'
 import { DEMO, MODE_LABEL, setRoute, state } from '../store.js'
 import { $, $$, actionSheet, el, esc, fmt, haptic, modal, toastError } from '../ui.js'
 
 const HERE = { name: '目前位置', here: true }
-const AUTO_WALK_M = 2000 // 直線距離 2 公里內預設步行，超過預設汽機車
-
-/** 交通方式「自動」：依起訖點直線距離決定（出發前還沒有速度可判斷）。 */
-function autoMode(a, b) {
-  if (!a?.lat || !b?.lat) return 'foot'
-  const r = Math.PI / 180
-  const d =
-    6371000 *
-    2 *
-    Math.asin(
-      Math.sqrt(
-        Math.sin(((b.lat - a.lat) * r) / 2) ** 2 +
-          Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(((b.lon - a.lon) * r) / 2) ** 2
-      )
-    )
-  return d <= AUTO_WALK_M ? 'foot' : 'car'
-}
-
 function recent() {
   try {
     return JSON.parse(localStorage.getItem('recentPlaces') || '[]')
@@ -50,7 +33,7 @@ export function openPlanner() {
   const cur = state.route // 探索模式時是 null
   let from = !cur || cur.demo ? { ...HERE } : { ...cur.start }
   let to = !cur || cur.demo ? null : { ...cur.end }
-  let mode = cur && !cur.demo && !cur.modeAuto ? cur.mode : 'auto' // 'auto' 或使用者手動選的方式
+  let mode = cur && !cur.demo ? cur.mode : 'foot'
   let active = to ? null : 'to'
   let timer = null
   let seq = 0
@@ -82,25 +65,22 @@ export function openPlanner() {
   const results = $('.results', content)
   const go = $('.go', content)
 
-  const MODE_ICON = { foot: 'walk', bike: 'bike', car: 'car' }
-  const resolved = () => (mode === 'auto' ? autoMode(from, to) : mode)
+  const MODE_ICON = { foot: 'walk', bike: 'bike', car: 'car', moto: 'bike' }
   const pick = $('.mode-pick', content)
   function renderMode() {
-    const r = resolved()
-    pick.innerHTML = `${icon(MODE_ICON[r])}交通方式：${
-      mode === 'auto' ? `自動（${MODE_LABEL[r]}）` : MODE_LABEL[r]
-    }<span class="caret">${icon('chevronDown')}</span>`
+    pick.innerHTML = `${icon(MODE_ICON[mode])}路線方式 ・ ${mode === 'moto' ? '機車（Google 地圖）' : MODE_LABEL[mode]}<span class="caret">${icon('chevronDown')}</span>`
+    go.innerHTML = mode === 'moto' ? '用 Google 地圖規劃機車路線' : `${icon('route')}規劃路線並找出危險路口`
   }
   pick.addEventListener('click', async () => {
     const v = await actionSheet({
       title: '交通方式',
-      message: '決定路線走哪些路與所需時間；「自動」依距離：2 公里內步行，超過開車／騎車',
+      message: '依交通方式選可走的道路。機車和自行車路權不同，機車路線由 Google 地圖提供。',
       value: mode,
       options: [
-        { value: 'auto', label: '自動（依距離）', icon: 'sparkles' },
         { value: 'foot', label: '步行', icon: 'walk' },
         { value: 'bike', label: '自行車', icon: 'bike' },
-        { value: 'car', label: '汽機車', icon: 'car' },
+        { value: 'moto', label: '機車（Google 地圖）', icon: 'bike' },
+        { value: 'car', label: '汽車', icon: 'car' },
       ],
     })
     if (v) {
@@ -261,15 +241,25 @@ export function openPlanner() {
   })
 
   go.addEventListener('click', async () => {
+    if (go.disabled) return
     go.disabled = true
+    pick.disabled = true
     go.innerHTML = '計算路線中…'
     try {
-      if (from.here && from.lat == null) from = await currentPlace()
-      const useMode = resolved()
+      if (from.here && from.lat == null && mode !== 'moto') from = await currentPlace()
+      if (!m.el.isConnected || m.el.classList.contains('out')) return
+      const useMode = mode
+      if (useMode === 'moto') {
+        await openNavigation(to, 'moto', from)
+        remember(to)
+        m.close()
+        return
+      }
       const r = await api(
         `/api/geo/route?from=${from.lat},${from.lon}&to=${to.lat},${to.lon}&mode=${useMode}`,
         { timeout: 40000 }
       )
+      if (!m.el.isConnected || m.el.classList.contains('out') || state.route !== cur) return
       remember(from)
       remember(to)
       setRoute({
@@ -280,18 +270,18 @@ export function openPlanner() {
         distance_m: r.distance_m,
         duration_s: r.duration_s,
         mode: useMode,
-        modeAuto: mode === 'auto',
         demo: false,
       })
       m.close()
     } catch (e) {
       toastError(e.message)
       go.disabled = false
-      go.innerHTML = `${icon('route')}規劃路線並找出危險路口`
+      pick.disabled = false
+      renderMode()
     }
   })
 
-  // 起點是「目前位置」時先取得座標，交通方式「自動」才能依距離判斷
+  // 預先取得目前位置，縮短送出路線時的等待。
   if (from?.here && from.lat == null) {
     currentPlace()
       .then((p) => {

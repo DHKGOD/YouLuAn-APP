@@ -43,7 +43,7 @@ export function createFixFilter() {
 }
 
 export function createRide({ getRoute, request, apply, display, notify }) {
-  let latestPoint
+  let latestPoint, startPoint
   let generation = 0, pending = false, retryAt = 0, last = 0, since = null
   function interrupt() {
     since = null
@@ -53,6 +53,7 @@ export function createRide({ getRoute, request, apply, display, notify }) {
   function reset() {
     interrupt()
     last = retryAt = 0
+    startPoint = null
   }
 
   async function update(position) {
@@ -69,7 +70,9 @@ export function createRide({ getRoute, request, apply, display, notify }) {
     const route = getRoute()
     // 精準步行定位可較早發現走錯街口，精度較差時放寬容差。
     const threshold = Math.max(route?.mode === 'foot' ? 25 : 40, accuracy * 2)
-    if (!route || route.demo || accuracy > 30 || time < retryAt ||
+    startPoint ??= point
+    const moved = distanceToRoute(point, [startPoint, startPoint])
+    if (moved < Math.max(10, accuracy) || !route || route.demo || accuracy > 30 || time < retryAt ||
         distanceToRoute(point, route.points) <= threshold ||
         distanceToRoute(point, [[route.end.lat, route.end.lon], [route.end.lat, route.end.lon]]) <= 50)
       return interrupt()

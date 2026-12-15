@@ -118,7 +118,11 @@ def test_gateway_uses_the_copied_website_and_api_port(monkeypatch, tmp_path):
         captured.update(upstream=upstream, **kwargs)
     monkeypatch.setattr(remote_gateway, "create_gateway", create)
     remote_gateway.gateway_app()
-    assert captured == {"upstream": "http://127.0.0.1:8094", "web_root": tmp_path}
+    assert captured == {
+        "upstream": "http://127.0.0.1:8094",
+        "web_root": tmp_path,
+        "android_update_root": Path(remote_gateway.__file__).resolve().parents[2] / "dist" / "android-updates",
+    }
 
 
 def test_gateway_default_paths_are_unchanged(monkeypatch):

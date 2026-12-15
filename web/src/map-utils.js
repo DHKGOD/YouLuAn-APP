@@ -163,7 +163,8 @@ export function routeBubble(text) {
 }
 
 /** 把導航位置留在控制面板外的可見範圍，並保留使用者的縮放。 */
-export function followPosition(map, point, { panel, side = false, zoom = map.getZoom() } = {}) {
+const moving = new WeakSet()
+export function followPosition(map, point, { panel, force = false, side = false, zoom = map.getZoom() } = {}) {
   const area = map.getContainer().getBoundingClientRect()
   if (!area.width || !area.height) return
 
@@ -175,10 +176,22 @@ export function followPosition(map, point, { panel, side = false, zoom = map.get
   const center = L.point((left + size.x) / 2, bottom / 2)
   const position = map.latLngToContainerPoint(point)
 
-  // 保留一小段移動空間，避免每個動畫影格都移動底圖。
-  const margin = Math.min(20, (size.x - left) / 8, bottom / 8)
+  // 藍點在可見區內自由移動，靠近邊緣才把地圖移回中央。
+  const x = Math.min(64, (size.x - left) * 0.16)
+  const y = Math.min(84, bottom * 0.18)
   if (zoom === map.getZoom()) {
-    if (position.distanceTo(center) > margin) map.panBy(position.subtract(center), { animate: false })
+    if (force || position.x < left + x || position.x > size.x - x ||
+        position.y < y || position.y > bottom - y) {
+      const delta = position.subtract(center)
+      const animate = !force && !panel?.classList.contains('walk-panel') && Math.abs(delta.x) < size.x && Math.abs(delta.y) < bottom &&
+        !matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (animate && moving.has(map)) return
+      if (animate) {
+        moving.add(map)
+        map.once('moveend', () => moving.delete(map))
+      }
+      map.panBy(delta, { animate, duration: 0.32 })
+    }
     return
   }
   const offset = L.point(size.x / 2, size.y / 2).subtract(center)

@@ -22,6 +22,7 @@ public class GuardianEngine {
         public final double lat, lon;
         public final String level;
         public final int accidents;
+        private final String junction;
 
         public Hotspot(int id, String name, double lat, double lon, String level, int accidents) {
             this.id = id;
@@ -30,6 +31,9 @@ public class GuardianEngine {
             this.lon = lon;
             this.level = level;
             this.accidents = accidents;
+            String[] roads = name.replaceAll("\\s+", "").split("[/／]");
+            java.util.Arrays.sort(roads);
+            this.junction = roads.length >= 2 ? String.join("/", roads) : "";
         }
     }
 
@@ -50,6 +54,12 @@ public class GuardianEngine {
     private final List<Hotspot> hotspots = new ArrayList<>();
     private final Map<Integer, Double> lastDistance = new HashMap<>();
     private final Map<Integer, Long> lastAlertAt = new HashMap<>();
+    private final Map<Hotspot, Long> zones = new HashMap<>();
+    private final java.util.Set<Hotspot> leftZone = new java.util.HashSet<>();
+    private double originLat, originLon, dx, dy;
+    private long originTime = -1;
+    private double alertLat, alertLon;
+    private long lastGpsAlert = -1;
     private String userMode = "auto"; // auto / foot / bike / car / transit
     private double radiusScale = 1.0; // 長輩模式 1.3：提早提醒
 
@@ -94,6 +104,68 @@ public class GuardianEngine {
 
     /** 每次定位呼叫一次；回傳要提醒的路口（沒有則回傳 null）。 */
     public synchronized Alert onLocation(double lat, double lon, double speed, long now) {
+        return check(lat, lon, speed, now, h -> true);
+    }
+
+    public synchronized void resetDirection() {
+        originTime = -1;
+    }
+
+    // 步行時累積幾公尺再估方向，低精度座標不拿來判斷隔壁街。
+    static double movementThreshold(double oldAccuracy, double accuracy, double speed) {
+        return speed >= 1.2 && accuracy <= 12 ? 3 : Math.max(5, Math.min(55, (oldAccuracy + accuracy) * 0.8));
+    }
+
+    public synchronized Alert onGps(double lat, double lon, double speed, long now,
+                                     double accuracy, double bearing,
+                                     java.util.function.Predicate<Hotspot> allowed) {
+        if (accuracy > 35) return null;
+        double scale = 111320 * Math.cos(Math.toRadians(lat));
+        if (originTime < 0 || now - originTime > 15000) {
+            dx = dy = 0;
+            originLat = lat;
+            originLon = lon;
+            originTime = now;
+        }
+        double x = (lon - originLon) * scale, y = (lat - originLat) * 111320;
+        double moved = Math.hypot(x, y);
+        if (moved >= Math.max(5, Math.min(12, accuracy))) {
+            dx = x / moved;
+            dy = y / moved;
+            originLat = lat;
+            originLon = lon;
+            originTime = now;
+        }
+        if (Double.isFinite(bearing) && speed >= 2) {
+            dx = Math.sin(Math.toRadians(bearing));
+            dy = Math.cos(Math.toRadians(bearing));
+        }
+        // 只擋短時間連跳與原地漂移，不要求走過整條街才提醒下一個路口。
+        if (lastGpsAlert >= 0 && (now - lastGpsAlert < 2500 ||
+                distance(lat, lon, alertLat, alertLon) < Math.max(8, Math.min(20, accuracy * 1.5)))) return null;
+        Alert alert = check(lat, lon, speed, now, h -> {
+            if (!allowed.test(h)) return false;
+            double east = (h.lon - lon) * scale, north = (h.lat - lat) * 111320;
+            if (Math.hypot(east, north) <= 14) return true;
+            double ahead = east * dx + north * dy;
+            double lateral = Math.abs(east * dy - north * dx);
+            return ahead > 0 && lateral <= Math.min(24, 13 + accuracy * 0.5 + ahead * 0.04);
+        });
+        if (alert != null) {
+            lastGpsAlert = now;
+            alertLat = lat;
+            alertLon = lon;
+        }
+        return alert;
+    }
+
+    private Alert check(double lat, double lon, double speed, long now,
+                        java.util.function.Predicate<Hotspot> allowed) {
+        zones.entrySet().removeIf(entry -> {
+            Hotspot zone = entry.getKey();
+            if (distance(lat, lon, zone.lat, zone.lon) > 100) leftZone.add(zone);
+            return now - entry.getValue() >= COOLDOWN_MS && leftZone.remove(zone);
+        });
         String mode = effectiveMode(speed);
         if ("transit".equals(mode)) return null;
         double radius = alertRadius(mode) * radiusScale;
@@ -101,25 +173,53 @@ public class GuardianEngine {
         for (Hotspot hotspot : hotspots) {
             double distanceM = distance(lat, lon, hotspot.lat, hotspot.lon);
             Double previousDistance = lastDistance.put(hotspot.id, distanceM);
-            if (distanceM > radius) continue;
+            if (distanceM > radius || !allowed.test(hotspot)) continue;
+            boolean repeated = false;
+            for (Hotspot zone : zones.keySet()) {
+                if (sameJunction(zone, hotspot)) {
+                    repeated = true;
+                    break;
+                }
+            }
+            if (repeated) continue;
 
             // 新進入範圍，或比上次靠近超過 0.5 公尺，才算接近路口。
             boolean approaching = previousDistance == null || previousDistance > radius
                     || distanceM < previousDistance - 0.5;
             Long lastAlertTime = lastAlertAt.get(hotspot.id);
             boolean cooldownFinished = lastAlertTime == null || now - lastAlertTime > COOLDOWN_MS;
-            boolean nearerThanCurrent = best == null || distanceM < best.distance;
+            // 距離差不大時優先報高風險。眼前的路口仍優先於較遠的高風險路口。
+            boolean nearerThanCurrent = best == null ||
+                    distanceM - riskPriority(hotspot) < best.distance - riskPriority(best.hotspot);
             if (approaching && cooldownFinished && nearerThanCurrent) {
                 best = new Alert(hotspot, distanceM, mode);
             }
         }
-        if (best != null) lastAlertAt.put(best.hotspot.id, now);
+        if (best != null) {
+            lastAlertAt.put(best.hotspot.id, now);
+            zones.put(best.hotspot, now);
+        }
         return best;
+    }
+
+    private static int riskPriority(Hotspot hotspot) {
+        return "high".equals(hotspot.level) ? 12 : "medium".equals(hotspot.level) ? 6 : 0;
+    }
+
+    private static boolean sameJunction(Hotspot a, Hotspot b) {
+        double meters = distance(a.lat, a.lon, b.lat, b.lon);
+        if (!a.junction.isEmpty() && !b.junction.isEmpty()) {
+            return a.junction.equals(b.junction) && meters <= 70;
+        }
+        return meters <= 35;
     }
 
     /** 標記為已提醒（App 內模擬行走交給背景服務時，已提醒過的路口不再重複）。 */
     public synchronized void markAlerted(int id, long now) {
         lastAlertAt.put(id, now);
+        for (Hotspot hotspot : hotspots) {
+            if (hotspot.id == id) zones.put(hotspot, now);
+        }
     }
 
     /** 最近的危險路口（狀態列顯示用）。 */

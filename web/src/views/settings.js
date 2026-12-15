@@ -2,6 +2,7 @@ import { version } from '../../package.json'
 // 設定：伺服器位址（換雲端不必重新打包）、外觀、後台、關於
 import { api, getServer, isNative, isWebsite, normalize, setServer, websiteApiPath } from '../api.js'
 import { icon } from '../icons.js'
+import { openEmergency } from './emergency.js'
 import { DEMO, emit, setRoute, state } from '../store.js'
 import {
   $,
@@ -92,6 +93,12 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
           <span class="cell-icon" style="background:var(--teal)">${icon('family')}</span>
           <span class="cell-main"><span class="cell-title" style="display:block">家人模式</span>
           <span class="cell-sub" style="display:block">替長輩設定常走路線、長輩模式</span></span>
+          <span class="chev">${icon('chevronRight')}</span>
+        </button>
+        <button class="cell tappable" data-emergency style="--sep-inset:58px">
+          <span class="cell-icon" style="background:#a72525">${icon('plus')}</span>
+          <span class="cell-main"><span class="cell-title" style="display:block">緊急救援</span>
+          <span class="cell-sub" style="display:block">車禍處理步驟、110／119</span></span>
           <span class="chev">${icon('chevronRight')}</span>
         </button>
       </div>
@@ -465,6 +472,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     if (e.target.closest('[data-test]')) test(true)
     if (e.target.closest('[data-admin]')) openAdmin()
     if (e.target.closest('[data-family]')) openFamily()
+    if (e.target.closest('[data-emergency]')) openEmergency()
     if (e.target.closest('[data-gmode]')) pickMode()
     if (e.target.closest('[data-overlay]'))
       requestOverlay()

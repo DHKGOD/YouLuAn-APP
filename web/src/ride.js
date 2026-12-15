@@ -1,15 +1,25 @@
 // 路線點採 [緯度, 經度]。投影到定位點附近的公尺座標，量到線段而非頂點。
-export function distanceToRoute([lat, lon], points) {
+export function distanceToRoute(point, points) {
+  return routeProgress(point, points).distance
+}
+
+export function routeProgress([lat, lon], points) {
   const scale = 111320 * Math.cos(lat * Math.PI / 180)
-  let best = Infinity
+  let best = Infinity, along = 0, traveled = 0
   for (let i = 1; i < points.length; i++) {
     const [a, b] = points[i - 1], [c, d] = points[i]
     const x = (b - lon) * scale, y = (a - lat) * 111320
     const dx = (d - b) * scale, dy = (c - a) * 111320
     const t = Math.max(0, Math.min(1, -(x * dx + y * dy) / (dx * dx + dy * dy || 1)))
-    best = Math.min(best, Math.hypot(x + t * dx, y + t * dy))
+    const distance = Math.hypot(x + t * dx, y + t * dy)
+    const length = Math.hypot(dx, dy)
+    if (distance < best) {
+      best = distance
+      along = traveled + t * length
+    }
+    traveled += length
   }
-  return best
+  return { distance: best, along }
 }
 
 const validPoint = p => Array.isArray(p) && Number.isFinite(p[0]) && Math.abs(p[0]) <= 90 &&
@@ -114,4 +124,45 @@ export function createRide({ getRoute, request, apply, display, notify }) {
     }
   }
   return { update, reset, interrupt }
+}
+
+// 累積幾步再估算方向，避免把站立時的 GPS 抖動當成轉彎。
+export function createApproach() {
+  let anchor, direction, lastTime
+  return ({ latitude, longitude, speed, heading, accuracy }, time) => {
+    const scale = 111320 * Math.cos(latitude * Math.PI / 180)
+    const offset = (lat, lon) => [(lon - longitude) * scale, (lat - latitude) * 111320]
+    if (!anchor || time - lastTime > 10000 || time - anchor.time > 15000) {
+      anchor = { latitude, longitude, time }
+      direction = null
+    }
+    lastTime = time
+    const [x, y] = offset(anchor.latitude, anchor.longitude)
+    const distance = Math.hypot(x, y)
+    const seconds = (time - anchor.time) / 1000
+    if (distance >= Math.max(5, Math.min(12, accuracy))) {
+      direction = { x: -x / distance, y: -y / distance,
+        speed: seconds >= 1 ? distance / seconds : 0 }
+      anchor = { latitude, longitude, time }
+    }
+    if (Number.isFinite(heading) && heading >= 0 && speed >= 2) {
+      const radians = heading * Math.PI / 180
+      direction = { x: Math.sin(radians), y: Math.cos(radians), speed }
+    }
+    const velocity = Number.isFinite(speed) && speed >= 0 ? speed : direction?.speed || 0
+    const radius = velocity >= 8 ? 220 : velocity >= 2.5 ? 120 : 60
+    return {
+      radius,
+      accepts(road) {
+        if (accuracy > 35) return false
+        const [east, north] = offset(road.lat, road.lon)
+        const range = Math.hypot(east, north)
+        if (range <= 14) return true
+        if (!direction) return false
+        const ahead = east * direction.x + north * direction.y
+        const lateral = Math.abs(east * direction.y - north * direction.x)
+        return ahead > 0 && lateral <= Math.min(24, 13 + accuracy * 0.5 + ahead * 0.04)
+      },
+    }
+  }
 }

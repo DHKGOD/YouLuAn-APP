@@ -3,6 +3,7 @@ import { connectAppUpdate } from '../app-update.js'
 // 設定：伺服器位址（換雲端不必重新打包）、外觀、後台、關於
 import { api, getServer, isIOSWebsite, isNative, normalize, setServer, websiteApiPath } from '../api.js'
 import { icon } from '../icons.js'
+import { openEmergency } from './emergency.js'
 import { DEMO, emit, setRoute, state } from '../store.js'
 import {
   $,
@@ -16,15 +17,14 @@ import {
   toastError,
 } from '../ui.js'
 import {
-  GUARDIAN_MODES,
   guardianAvailable,
-  guardianMode,
+  mockLocationAllowed,
+  openDeveloperSettings,
   guardianPermissions,
   guardianState,
   openNavigation,
   overlayAllowed,
   requestOverlay,
-  setGuardianMode,
   startGuardian,
   stopGuardian,
   testGuardianAlert,
@@ -94,6 +94,12 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
           <span class="cell-sub" style="display:block">替長輩設定常走路線、長輩模式</span></span>
           <span class="chev">${icon('chevronRight')}</span>
         </button>
+        <button class="cell tappable" data-emergency style="--sep-inset:58px">
+          <span class="cell-icon" style="background:#a72525">${icon('plus')}</span>
+          <span class="cell-main"><span class="cell-title" style="display:block">緊急救援</span>
+          <span class="cell-sub" style="display:block">車禍處理步驟、110／119</span></span>
+          <span class="chev">${icon('chevronRight')}</span>
+        </button>
       </div>
     </div>
 
@@ -140,11 +146,6 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     <div class="section">
       <div class="section-header">背景守護</div>
       <div class="list">
-        <button class="cell tappable" data-gmode style="--sep-inset:58px">
-          <span class="cell-icon" style="background:var(--blue)">${icon('shield')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">交通方式</span></span>
-          <span class="cell-value g-mode"></span><span class="chev">${icon('chevronRight')}</span>
-        </button>
         <button class="cell tappable" data-overlay style="--sep-inset:58px">
           <span class="cell-icon" style="background:#000">${icon('sparkles')}</span>
           <span class="cell-main"><span class="cell-title" style="display:block">靈動島與護航小圖示權限</span></span>
@@ -155,7 +156,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
       </div>
       <div class="section-footer">在地圖右側按 ${icon(
         'shield'
-      )} 開啟。「靈動島」在螢幕最上方跳出黑色膠囊提醒，不受手機通知彈出設定影響（三星預設的「簡要」通知不會彈出橫幅）；開著 Google 地圖導航時，畫面邊緣會有護航小圖示顯示最近危險路口的距離。「自動判斷」依速度調整提醒距離，搭公車或捷運時可選「不提醒」。</div>
+      )} 開啟。「靈動島」在螢幕最上方跳出黑色膠囊提醒，不受手機通知彈出設定影響（三星預設的「簡要」通知不會彈出橫幅）；開著 Google 地圖導航時，畫面邊緣會有護航小圖示顯示最近危險路口的距離。定位提醒會依移動速度自動調整距離。</div>
     </div>
 
     <div class="section">
@@ -175,8 +176,8 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
         </button>
         <button class="cell tappable" data-dev="nav" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--green)">${icon('route')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">導航護航模擬</span>
-          <span class="cell-sub" style="display:block">模擬沿路線移動，同時打開 Google 地圖導航</span></span>
+          <span class="cell-main"><span class="cell-title" style="display:block">Google 地圖模擬導航</span>
+          <span class="cell-sub" style="display:block">沿路線更新手機模擬位置，需要 Android 模擬定位權限</span></span>
           <span class="chev">${icon('chevronRight')}</span>
         </button>
         <button class="cell tappable" data-dev="stop" style="--sep-inset:58px">
@@ -295,7 +296,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     }
   }
   if (isIOSWebsite()) {
-    $('[data-gmode]', p.el)?.closest('.section')?.remove()
+    $('[data-overlay]', p.el)?.closest('.section')?.remove()
     $('[data-pref="style"]', p.el)?.remove()
     $('[data-sw="vibrate"]', p.el)?.closest('label')?.remove()
     $('[data-gtest]', p.el)?.remove()
@@ -313,23 +314,6 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     $('.srv', p.el).readOnly = true
     $('[data-test]', p.el).textContent = '測試目前網站連線'
   }
-  const renderMode = () => {
-    const label = $('.g-mode', p.el)
-    if (label) label.textContent = GUARDIAN_MODES.find((m) => m.value === guardianMode()).label
-  }
-  async function pickMode() {
-    const v = await actionSheet({
-      title: '背景守護：交通方式',
-      message: '決定多遠開始提醒；搭大眾運輸時不提醒',
-      value: guardianMode(),
-      options: GUARDIAN_MODES,
-    })
-    if (v) {
-      setGuardianMode(v)
-      renderMode()
-    }
-  }
-  renderMode()
   async function renderOverlay() {
     try {
       $('.ov-state', p.el).textContent = (await overlayAllowed()) ? '已開啟' : '未開啟'
@@ -409,7 +393,30 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     }
   }
   renderPerms()
+  async function showMockLocationSetup() {
+    const choice = await actionSheet({
+      title: '需要模擬定位權限',
+      message: '在手機「設定 → 開發人員選項 → 選取模擬位置應用程式」選「有路安」，再回來點一次模擬導航。',
+      options: [{ value: 'settings', label: '開啟開發人員選項', icon: 'gear' }],
+    })
+    if (choice === 'settings') {
+      try {
+        await openDeveloperSettings()
+      } catch {
+        toastError('請從手機設定手動開啟開發人員選項')
+      }
+    }
+  }
+
   async function dev(kind) {
+    if (kind === 'nav' && guardianAvailable()) {
+      try {
+        if (!await mockLocationAllowed()) return showMockLocationSetup()
+      } catch {
+        toastError('無法檢查模擬定位權限，請確認有路安已更新')
+        return
+      }
+    }
     // 探索模式沒有路線：模擬需要路線，先切回 Demo 路線
     if (!state.route && kind !== 'stop') setRoute(DEMO)
     const r = state.route || DEMO
@@ -445,8 +452,16 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
         toast('已停止所有模擬與守護', { icon: 'stop', color: 'var(--gray)' })
         return
       }
-      if (guardianState.running) await stopGuardian()
-      await startGuardian(sim)
+      if (kind === 'nav') {
+        const v = await actionSheet({
+          title: 'Google 地圖模擬導航',
+          message: '模擬期間，Google 地圖等 App 會收到這條路線的位置。可在通知列停止。',
+          options: [{ value: 'start', label: '開始模擬', icon: 'play' }],
+        })
+        if (!v) return
+        await startGuardian({ ...sim, mockLocation: true,
+          simSpeed: r.mode === 'car' ? 12 : r.mode === 'bike' ? 5 : 1.4 })
+      } else await startGuardian(sim)
       if (kind === 'bg') {
         toast('背景模擬已開始：按主畫面鍵切到其他 App，接近危險路口時會跳出提醒', {
           icon: 'shield',
@@ -459,11 +474,12 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
           color: 'var(--green)',
           ms: 3000,
         })
-        setTimeout(
-          () =>
-            openNavigation(r.end, r.mode).catch((err) => toastError(err.message || '無法打開地圖')),
-          900
-        )
+        try {
+          await openNavigation(r.end, r.mode)
+        } catch (error) {
+          await stopGuardian()
+          throw error
+        }
       }
       if (!(await overlayAllowed()))
         setTimeout(
@@ -476,6 +492,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
           1200
         )
     } catch (err) {
+      if (err.code === 'MOCK_LOCATION') return showMockLocationSetup()
       toastError(err.message || '無法開始模擬')
     }
   }
@@ -488,7 +505,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     if (e.target.closest('[data-test]')) test(true)
     if (e.target.closest('[data-admin]')) openAdmin()
     if (e.target.closest('[data-family]')) openFamily()
-    if (e.target.closest('[data-gmode]')) pickMode()
+    if (e.target.closest('[data-emergency]')) openEmergency()
     if (e.target.closest('[data-overlay]'))
       requestOverlay()
         .then((r) => {

@@ -7,7 +7,7 @@ import { guardianState, handoffWalk, takeBackWalk, walkAlert } from './guardian.
 import { alertPrefs, levelPasses } from './alerts.js'
 import { icon } from './icons.js'
 import { L, followPosition, simulationMarker } from './map-utils.js'
-import { $, LEVEL, el, esc, fmt, haptic, segmented } from './ui.js'
+import { $, toast, LEVEL, el, esc, fmt, haptic, segmented } from './ui.js'
 
 const TRANSPORT = [
   { routeMode: 'foot', icon: 'walk', label: '步行', kmh: 4.5, alertMeters: 70, tip: '過馬路前左右看，別低頭看手機' },
@@ -89,13 +89,28 @@ export async function speak(text) {
       })
     } else if ('speechSynthesis' in window) {
       speechSynthesis.cancel()
+      speechSynthesis.resume?.()
       const u = new SpeechSynthesisUtterance(text)
       u.lang = 'zh-TW'
+      const voices = speechSynthesis.getVoices?.() || []
+      const voice = voices.find(v => /^zh[-_]TW/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang))
+      if (voice) u.voice = voice
+      u.onerror = event => {
+        if (!['interrupted', 'canceled'].includes(event.error)) toast('語音無法播放，請檢查手機中文語音設定')
+      }
       speechSynthesis.speak(u)
-    }
+    } else toast('此瀏覽器不支援語音播報')
   } catch {
-    /* 沒有中文語音時只用提示音與紅框 */
+    toast('語音無法播放，請檢查手機中文語音設定')
   }
+}
+
+export function sameJunction(a, b) {
+  const roads = road => String(road.name || '').replace(/\s+/g, '').split(/[/／]/).sort()
+  const first = roads(a), second = roads(b)
+  const distance = L.latLng(a.lat, a.lon).distanceTo([b.lat, b.lon])
+  if (first.length > 1 && second.length > 1) return first.join('/') === second.join('/') && distance <= 70
+  return distance <= 35
 }
 
 export function startWalk({
@@ -282,7 +297,10 @@ export function startWalk({
           && road.along_m <= dist + transport.alertMeters * prefs.distance
           && !alerted.has(road.id) && levelPasses(road.level, prefs))
         if (danger) {
-          alerted.add(danger.id)
+          for (const other of orderedHotspots) {
+            if (sameJunction(danger, other))
+              alerted.add(other.id)
+          }
           showAlert(danger, Math.max(0, danger.along_m - dist))
         }
       }

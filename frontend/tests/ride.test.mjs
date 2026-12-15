@@ -29,11 +29,12 @@ test('量到線段中間、端點及重複點', () => {
 })
 test('持續跟隨，偏離滿五秒才重算，保留終點與交通方式', async () => {
   const d = setup()
-  await d.fix(0)
-  await d.fix(4999)
+  await d.fix(0,25,8)
+  await d.fix(10)
+  await d.fix(5009)
   assert.equal(d.sent.length, 0)
-  await d.fix(5000)
-  assert.equal(d.shown.length, 3)
+  await d.fix(5010)
+  assert.equal(d.shown.length, 4)
   assert.match(d.sent[0], /from=25.001,121.01&to=25,121.02&mode=bike/)
   assert.equal(d.applied[0].end, end)
   assert.deepEqual(d.applied[0].points, result.points)
@@ -58,8 +59,9 @@ test('請求不重疊，停止、返回或換路線後丟棄舊回應', async ()
   for (const cancel of [d => d.reset(), d => d.fix(7000,25), d => { d.route = null }]) {
     let resolve
     const d = setup(() => new Promise(done => { resolve = done }))
-    await d.fix(0)
-    const pending = d.fix(5000)
+    await d.fix(0,25)
+    await d.fix(10)
+    const pending = d.fix(5010)
     await d.fix(6000)
     await cancel(d)
     resolve(result)
@@ -71,8 +73,9 @@ test('請求不重疊，停止、返回或換路線後丟棄舊回應', async ()
 test('網路失敗與無效路線保留原路線，冷卻期間不連續請求', async () => {
   for (const request of [async () => { throw Error() }, async () => ({ points: [] })]) {
     const d = setup(request)
-    await d.fix(0)
-    await d.fix(5000)
+    await d.fix(0,25)
+    await d.fix(10)
+    await d.fix(5010)
     await d.fix(8000)
     assert.equal(d.sent.length, 1)
     assert.equal(d.applied.length, 0)
@@ -99,7 +102,8 @@ test('步行平行道路相隔約 33 公尺，定位誤差大時保留原路', a
   for (const accuracy of [6, 24]) {
     const d = setup()
     d.route = { ...original, mode: 'foot' }
-    await d.fix(0, 25.0003, accuracy)
+    await d.fix(0, 25, accuracy)
+    await d.fix(50, 25.0003, accuracy)
     await d.fix(5100, 25.0003, accuracy)
     assert.equal(d.sent.length, accuracy === 6 ? 1 : 0)
   }
@@ -107,8 +111,15 @@ test('步行平行道路相隔約 33 公尺，定位誤差大時保留原路', a
 
 test('回傳路線未連接目的地時保留原路', async () => {
   const d = setup(async () => ({ ...result, points: [[25.001,121.01],[25,121.05]] }))
-  await d.fix(0)
+  await d.fix(0,25)
+  await d.fix(10)
   await d.fix(5500)
   assert.equal(d.sent.length, 1)
   assert.equal(d.applied.length, 0)
+})
+
+test('在路線以外原地站著，GPS 小幅漂移也不會重規劃', async () => {
+  const d = setup()
+  for (let sec = 0; sec < 9; sec++) await d.fix(sec * 1000, 25.001 + (sec % 3) * 0.00002)
+  assert.equal(d.sent.length, 0)
 })

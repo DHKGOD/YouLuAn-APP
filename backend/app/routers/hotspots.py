@@ -19,6 +19,23 @@ HOTSPOT_COLS = """h.id, h.name, h.city, h.district, h.lon, h.lat, h.accident_cou
                   h.death_count, h.rain_count, h.night_count, h.risk_score"""
 
 
+def _hotspot_query(where: str, weather: Weather, period: Period, *,
+                   distance: str = "", minimum: str = "1", suffix: str = "") -> str:
+    """SQL 片段由本檔提供，使用者輸入仍由參數綁定。"""
+    columns = f"{HOTSPOT_COLS}, {distance} AS distance_m" if distance else HOTSPOT_COLS
+    accident_filter = accident_filter_sql(weather, period)
+    if not accident_filter:
+        # build_hotspots 已依同一批事故算好總數；只有篩選時才查事故明細。
+        return f"""SELECT {columns}, h.accident_count AS filtered_count FROM hotspot h
+                   WHERE ({where}) AND h.accident_count >= {minimum}
+                   {suffix}"""
+    return f"""SELECT {columns}, count(a.id) AS filtered_count
+               FROM hotspot h JOIN accident a ON a.hotspot_id = h.id
+               WHERE ({where}) {accident_filter}
+               GROUP BY h.id HAVING count(a.id) >= {minimum}
+               {suffix}"""
+
+
 def _decorate(row: dict[str, Any]) -> dict[str, Any]:
     row["level"] = db.level(row["risk_score"])
     row["risk_score"] = round(row["risk_score"], 2)
@@ -33,7 +50,6 @@ def near(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180
          weather: Weather = Weather.all, period: Period = Period.all,
          limit: int = Query(30, ge=1, le=200),
          complete: bool = Query(False, description="取得半徑內全部路口，供範圍預覽與背景守護使用；不套用 limit")) -> dict[str, Any]:
-    af = accident_filter_sql(weather, period)
     p = {"lat": lat, "lon": lon, "radius": radius, "limit": limit,
          "dlat": radius / 111000, "dlon": radius / (111000 * max(0.2, abs(math.cos(math.radians(lat)))))}
     if db.postgis:
@@ -45,12 +61,8 @@ def near(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180
                  f"AND h.lon BETWEEN %(lon)s - %(dlon)s AND %(lon)s + %(dlon)s AND {dist} <= %(radius)s")
     # 排行保留筆數限制；守護與範圍預覽必須取得完整候選，避免低事故數的近處路口被遠處路口擠掉。
     limit_sql = "" if complete else "LIMIT %(limit)s"
-    sql = f"""SELECT {HOTSPOT_COLS}, {dist} AS distance_m, count(a.id) AS filtered_count
-              FROM hotspot h JOIN accident a ON a.hotspot_id = h.id
-              WHERE {where} {af}
-              GROUP BY h.id
-              ORDER BY filtered_count DESC, h.risk_score DESC, h.id
-              {limit_sql}"""
+    sql = _hotspot_query(where, weather, period, distance=dist,
+                         suffix=f"ORDER BY filtered_count DESC, h.risk_score DESC, h.id {limit_sql}")
     with db.conn() as c:
         rows = [_decorate(r) for r in c.execute(sql, p).fetchall()]
     return {"center": {"lat": lat, "lon": lon}, "radius_m": radius, "weather": weather, "period": period,
@@ -74,11 +86,8 @@ def route(req: RouteRequest) -> dict[str, Any]:
     lons = [p[1] for p in req.points]
     pad_lat = req.buffer_m / 111000 + 0.0005
     pad_lon = pad_lat * 1.2
-    af = accident_filter_sql(req.weather, req.period)
-    sql = f"""SELECT {HOTSPOT_COLS}, count(a.id) AS filtered_count
-              FROM hotspot h JOIN accident a ON a.hotspot_id = h.id
-              WHERE h.lat BETWEEN %(lat1)s AND %(lat2)s AND h.lon BETWEEN %(lon1)s AND %(lon2)s {af}
-              GROUP BY h.id HAVING count(a.id) >= %(minn)s"""
+    where = "h.lat BETWEEN %(lat1)s AND %(lat2)s AND h.lon BETWEEN %(lon1)s AND %(lon2)s"
+    sql = _hotspot_query(where, req.weather, req.period, minimum="%(minn)s")
     with db.conn() as c:
         cand = c.execute(sql, {"lat1": min(lats) - pad_lat, "lat2": max(lats) + pad_lat,
                                "lon1": min(lons) - pad_lon, "lon2": max(lons) + pad_lon,
@@ -91,7 +100,7 @@ def route(req: RouteRequest) -> dict[str, Any]:
             r["distance_to_route_m"] = round(hit[0], 1)
             r["along_m"] = round(hit[1], 1)
             hits.append(_decorate(r))
-    hits.sort(key=lambda r: r["along_m"])
+    hits.sort(key=lambda r: (r["along_m"], r["id"]))
     return {"route_length_m": round(route_length(req.points), 1), "buffer_m": req.buffer_m,
             "weather": req.weather, "period": req.period,
             "mode_label": f"{WEATHER_LABEL[req.weather]}・{PERIOD_LABEL[req.period]}",
@@ -101,7 +110,6 @@ def route(req: RouteRequest) -> dict[str, Any]:
 @router.get("/top", summary="危險路口排行")
 def top(city: str | None = None, district: str | None = None, weather: Weather = Weather.all,
         period: Period = Period.all, limit: int = Query(20, ge=1, le=100)) -> dict[str, Any]:
-    af = accident_filter_sql(weather, period)
     cond, p = [], {"limit": limit}
     if city:
         cond.append("h.city = %(city)s")
@@ -110,10 +118,8 @@ def top(city: str | None = None, district: str | None = None, weather: Weather =
         cond.append("h.district = %(district)s")
         p["district"] = district
     where = " AND ".join(cond) or "TRUE"
-    sql = f"""SELECT {HOTSPOT_COLS}, count(a.id) AS filtered_count
-              FROM hotspot h JOIN accident a ON a.hotspot_id = h.id
-              WHERE {where} {af}
-              GROUP BY h.id ORDER BY filtered_count DESC, h.risk_score DESC LIMIT %(limit)s"""
+    sql = _hotspot_query(where, weather, period,
+                         suffix="ORDER BY filtered_count DESC, h.risk_score DESC, h.id LIMIT %(limit)s")
     with db.conn() as c:
         rows = [_decorate(r) for r in c.execute(sql, p).fetchall()]
     return {"count": len(rows), "hotspots": rows, "disclaimer": DISCLAIMER}

@@ -1,7 +1,7 @@
 {
   "name": "traffic-safety-app",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.2.10",
   "type": "module",
   "description": "有路安跨裝置網頁版",
   "scripts": {

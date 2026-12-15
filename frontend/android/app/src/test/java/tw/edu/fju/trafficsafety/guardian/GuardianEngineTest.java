@@ -95,4 +95,42 @@ public class GuardianEngineTest {
         e.setUserMode("bike");
         assertEquals("bike", e.effectiveMode(13));
     }
+
+    @Test public void sameJunctionAcrossRefreshAndParallelStreet() {
+        GuardianEngine.Hotspot parallel = new GuardianEngine.Hotspot(2, "鄰街", HLAT - 20*M, HLON + 35*M, "high", 2);
+        GuardianEngine.Hotspot front = new GuardianEngine.Hotspot(3, "中正路 / 思源路", HLAT, HLON, "high", 4);
+        e.setHotspots(Arrays.asList(parallel, front));
+        assertNull(e.onGps(HLAT-55*M, HLON, 1, 1000, 5, Double.NaN, h -> true));
+        assertEquals(3, e.onGps(HLAT-48*M, HLON, 1, 7000, 5, Double.NaN, h -> true).hotspot.id);
+        e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(4, "思源路／中正路", HLAT + 42*M, HLON, "high", 5)));
+        assertNull(e.onGps(HLAT-12*M, HLON, 1, 43000, 5, Double.NaN, h -> true));
+        assertNull(e.onGps(HLAT, HLON, 1, 55000, 5, Double.NaN, h -> true));
+    }
+
+    @Test public void stationaryLocationDoesNotRepeatNearbyAlerts() {
+        GuardianEngine.Hotspot a = new GuardianEngine.Hotspot(3, "A", HLAT, HLON, "high", 2);
+        GuardianEngine.Hotspot b = new GuardianEngine.Hotspot(4, "B", HLAT + 56*M, HLON, "high", 2);
+        e.setHotspots(Arrays.asList(a, b));
+        assertNotNull(e.onGps(HLAT, HLON, 0, 1000, 8, Double.NaN, h -> true));
+        assertNull(e.onGps(HLAT + 4*M, HLON, 0, 12000, 8, Double.NaN, h -> true));
+        assertTrue(GuardianEngine.movementThreshold(22, 22, 0) > 20);
+        assertTrue(GuardianEngine.movementThreshold(6, 6, 1.4) <= 5);
+    }
+
+    @Test public void differentNearbyJunctionStillWarnsBeforeArrival() {
+        GuardianEngine.Hotspot first = new GuardianEngine.Hotspot(3, "甲路 / 乙路", HLAT, HLON, "medium", 2);
+        GuardianEngine.Hotspot second = new GuardianEngine.Hotspot(4, "甲路 / 丙路", HLAT + 42*M, HLON, "high", 6);
+        e.setHotspots(Arrays.asList(first, second));
+        assertEquals(3, e.onGps(HLAT - 26*M, HLON, 3, 1000, 6, 0, h -> true).hotspot.id);
+        assertNull(e.onGps(HLAT - 20*M, HLON, 3, 2000, 6, 0, h -> true));
+        assertEquals(4, e.onGps(HLAT + 5*M, HLON, 3, 4500, 6, 0, h -> true).hotspot.id);
+        assertNull(e.onGps(HLAT + 40*M, HLON, 3, 8000, 6, 0, h -> true));
+    }
+
+    @Test public void comparableDistancePrefersSevereRisk() {
+        GuardianEngine.Hotspot low = new GuardianEngine.Hotspot(3, "甲路 / 乙路", HLAT, HLON, "low", 2);
+        GuardianEngine.Hotspot high = new GuardianEngine.Hotspot(4, "甲路 / 丙路", HLAT + 8*M, HLON, "high", 6);
+        e.setHotspots(Arrays.asList(low, high));
+        assertEquals(4, e.onGps(HLAT - 30*M, HLON, 3, 1000, 6, 0, h -> true).hotspot.id);
+    }
 }

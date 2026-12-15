@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(GuardianPlugin.class); // 本專案自寫的背景守護外掛（需在 super.onCreate 前註冊）
         registerPlugin(AppUpdatePlugin.class);
+        registerPlugin(EmergencyDialPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

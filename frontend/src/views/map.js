@@ -1,5 +1,6 @@
+import { alertPrefs } from '../alerts.js'
 // 地圖首頁（Apple 地圖版面）：全螢幕地圖、右上角控制鈕、底部抽屜（搜尋列＋天候時段膠囊＋危險路口清單）
-import { createFixFilter, createRide } from '../ride.js'
+import { createRide } from '../ride.js'
 import { Geolocation } from '@capacitor/geolocation'
 import { api, isIOSWebsite } from '../api.js'
 import { icon } from '../icons.js'
@@ -36,6 +37,7 @@ import {
   guardianState,
   openNavigation,
   overlayAllowed,
+  requestOverlay,
   startGuardian,
   stopGuardian,
 } from '../guardian.js'
@@ -96,14 +98,17 @@ export function mapView({ openReport, startWalk }) {
         </div>
         <div class="sheet-grabber"></div>
         <div class="sheet-body">
-          <button class="search-field ap-search" data-act="plan">
+          <div class="search-field ap-search"><button class="ap-plan" data-act="plan">
             ${icon(
               'search'
-            )}<span class="q route-q"></span><span class="ap-mode"></span><span class="ap-clear" data-act="explore" role="button" aria-label="清除路線，自由瀏覽">${icon(
-    'xmark'
-  )}</span>
-          </button>
-          <div class="ap-sec sec-sum">路線摘要</div>
+            )}<span class="q route-q"></span><span class="ap-mode"></span></button>
+            <button class="ap-clear" data-act="explore" aria-label="清除路線，自由瀏覽">
+              <span>${icon('xmark')}</span>
+            </button>
+          </div>
+          <div class="ap-sec nav-row"><span class="sec-sum">路線摘要</span>
+            <button data-act="navigate" class="nav-start" aria-pressed="false" hidden>開始導航</button>
+          </div>
           <div class="ap-card">
             <span class="ap-card-ic">${icon('warningFill')}</span>
             <span class="ap-card-main">
@@ -120,9 +125,9 @@ export function mapView({ openReport, startWalk }) {
             <button data-act="walk"><span class="qi" style="background:var(--blue)">${icon(
               'walk'
             )}</span><b>模擬行走</b><small class="q-walk">沿路線</small></button>
-            <button data-act="guardian"><span class="qi" style="background:var(--teal)">${icon(
+            <button data-act="toggle-live" aria-pressed="false"><span class="qi" style="background:var(--teal)">${icon(
               'shield'
-            )}</span><b>背景守護</b><small class="q-guard">未開啟</small></button>
+            )}</span><b>定位提醒</b><small class="q-guard">未開啟</small></button>
             <button data-act="period"><span class="qi" style="background:var(--orange)">${icon(
               'clock'
             )}</span><b>時段</b><small class="q-period">全天</small></button>
@@ -135,18 +140,30 @@ export function mapView({ openReport, startWalk }) {
     </section>`)
 
   if (isIOSWebsite()) {
-    page.querySelectorAll('[data-act="guardian"]').forEach(button => button.remove())
+    page.querySelectorAll('[data-act="guardian"], [data-act="toggle-live"]').forEach(button => button.remove())
     $('.ap-quick', page).style.gridTemplateColumns = 'repeat(2, 1fr)'
   }
   const mapEl = $('#map', page)
   const sheet = $('.sheet', page)
   let map, routeLayer, pinsLayer, hsLayer, meMarker
   let walk
+  let navigating = false
+  let keepNearby = false
+  const navButton = $('[data-act="navigate"]', page)
+  function setNavigating(active) {
+    navigating = active
+    navButton.textContent = active ? '結束導航' : '開始導航'
+    navButton.setAttribute('aria-pressed', String(active))
+    ride.reset()
+    if (!active) {
+      if (snapIdx === MINI) setSnap(PEEK)
+    }
+  }
   let guardianDemo = false
   let lastGpsPoint
   let hotspots = []
   let selected = null
-  let loadSeq = 0
+  let loadSeq = 0, moveTimer = 0
   let skipMove = false // 探索模式：點選路口造成的地圖移動不重新查詢
   const markers = new Map()
 
@@ -154,6 +171,7 @@ export function mapView({ openReport, startWalk }) {
   function renderHeader() {
     const r = state.route
     page.classList.toggle('exploring', !r)
+    navButton.hidden = !r
     if (r) {
       $('.route-q', page).innerHTML = `${esc(r.start.name)} → ${esc(r.end.name)}`
       $('.ap-mode', page).innerHTML = `${icon(MODE_ICON[r.mode] || 'walk')}${fmt.dist(
@@ -169,7 +187,9 @@ export function mapView({ openReport, startWalk }) {
     renderWeatherPill()
     $('.q-period', page).textContent = PERIOD_HINT[state.period]
     $('[data-act="period"] .qi', page).innerHTML = icon(state.period === 'night' ? 'moon' : 'clock')
-    $('[data-act="demo"]', page).hidden = !r || !!r.demo
+    const demo = $('[data-act="demo"]', page)
+    demo.hidden = !!r?.demo
+    demo.textContent = r ? '回到示範路線' : '試用示範路線'
   }
 
   /* 左上天氣膠囊（Apple 地圖風格）：氣溫＋天氣；篩選模式不是「全部」時多一個標籤 */
@@ -201,8 +221,33 @@ export function mapView({ openReport, startWalk }) {
   let tracking = false, autoRoute = false, lastPoint = null, resumeTimer
   let paused = false, firstFix = true, lastExplore = null
   const locateButton = $('[data-act="locate"]', page)
+  let motionFrame, lastDrawTime
+  // 動畫只控制畫面，警示和偏航判定直接使用原始有效定位。
+  function moveDot(point, accuracy) {
+    cancelAnimationFrame(motionFrame)
+    const from = meMarker?.getLatLng()
+    const started = performance.now()
+    const gap = started - lastDrawTime
+    lastDrawTime = started
+    const distance = from?.distanceTo(point)
+    const smooth = tracking && distance < 85 && gap < 3000 &&
+      !matchMedia('(prefers-reduced-motion: reduce)').matches
+    const duration = smooth ? Math.min(850, Math.max(100, gap * 0.9)) : 0
+    function draw(now) {
+      const t = duration ? Math.min(1, Math.max(0, (now - started) / duration)) : 1
+      const pos = t === 1 ? point : [
+        from.lat + (point[0] - from.lat) * t,
+        from.lng + (point[1] - from.lng) * t,
+      ]
+      showMyPosition(pos)
+      accuracyCircle.setLatLng(pos).setRadius(accuracy)
+      if (t < 1) motionFrame = requestAnimationFrame(draw)
+    }
+    draw(started)
+  }
+
   const ride = createRide({
-    getRoute: () => state.route,
+    getRoute: () => navigating ? state.route : null,
     request: api,
     notify: message => toast(message, { icon: 'route', color: 'var(--blue)' }),
     apply(route) {
@@ -216,16 +261,15 @@ export function mapView({ openReport, startWalk }) {
           fillOpacity: 0.08, interactive: false, className: 'gps-accuracy',
         }).addTo(map)
       }
-      accuracyCircle.setLatLng(point).setRadius(accuracy)
+      moveDot(point, accuracy)
       tracking = true
       lastGpsPoint = point
       lastPoint = point
-      showMyPosition(point)
       if (!paused) follow()
     },
   })
 
-  function follow() {
+  function follow(force = false) {
     clearTimeout(resumeTimer)
     paused = false
     if (!tracking || !page.getBoundingClientRect().width || document.hidden) return
@@ -236,7 +280,7 @@ export function mapView({ openReport, startWalk }) {
       skipMove = !!lastExplore && map.distance(lastExplore, lastPoint) < 150
       if (!skipMove) lastExplore = lastPoint
     }
-    followPosition(map, lastPoint, { panel: sheet, side: matchMedia(WIDE).matches, zoom: firstFix ? 17 : map.getZoom() })
+    followPosition(map, lastPoint, { force: force || firstFix, panel: sheet, side: matchMedia(WIDE).matches, zoom: firstFix ? 17 : map.getZoom() })
     skipMove = false
     firstFix = false
   }
@@ -251,12 +295,13 @@ export function mapView({ openReport, startWalk }) {
     locateButton.classList.remove('on')
     locateButton.setAttribute('aria-label', '恢復跟隨我的位置')
     clearTimeout(resumeTimer)
-    resumeTimer = setTimeout(follow, 8000)
+    resumeTimer = setTimeout(() => follow(true), 8000)
   }
 
   function stopTracking() {
     clearTimeout(resumeTimer)
     ride.reset()
+    cancelAnimationFrame(motionFrame)
     accuracyCircle?.remove()
     accuracyCircle = null
     tracking = paused = false
@@ -267,47 +312,6 @@ export function mapView({ openReport, startWalk }) {
     meMarker?.remove()
     meMarker = null
   }
-
-  // 只在前景取高頻定位，鎖屏後交由原生服務處理路口提醒。
-  let watcher = null
-  function syncWatch() {
-    const active = map && guardianState.running && !guardianState.simulating &&
-      !document.hidden && !page.classList.contains('walking')
-    if (!active) {
-      if (watcher) {
-        const old = watcher
-        watcher = null
-        stopTracking()
-        old.then(id => Geolocation.clearWatch({ id })).catch(() => {})
-      }
-      return
-    }
-    if (watcher) return
-    const filter = createFixFilter()
-    const run = Geolocation.watchPosition({
-      enableHighAccuracy: true, maximumAge: 2000, timeout: 15000,
-      interval: 1500, minimumUpdateInterval: 1000,
-    }, (position, error) => {
-      if (run !== watcher) return
-      if (error || !position) {
-        const wasTracking = tracking
-        stopTracking()
-        if (wasTracking) toastError('地圖跟隨暫停，等候可用的定位訊號')
-        return
-      }
-      const quality = filter(position)
-      if (quality === 'ok') ride.update(position)
-      else if (quality !== 'ignore') ride.interrupt()
-    })
-    watcher = run
-    run.catch(() => {
-      if (run !== watcher) return
-      watcher = null
-      stopTracking()
-      toastError('地圖跟隨無法啟動，請確認定位權限')
-    })
-  }
-  document.addEventListener('visibilitychange', syncWatch)
 
   function initMap() {
     if (map) return
@@ -325,9 +329,8 @@ export function mapView({ openReport, startWalk }) {
     zoomClass()
     drawRouteLayer(false)
     // 探索模式：移動或縮放地圖後，重新載入範圍內的危險路口（停下來 0.4 秒後才查，避免一直發請求）
-    let moveTimer = 0
     map.on('moveend', () => {
-      if (state.route || walk) return
+      if (state.route || walk || mapEl.querySelector('.leaflet-popup')) return
       const c = map.getCenter()
       try {
         localStorage.setItem(
@@ -363,7 +366,7 @@ export function mapView({ openReport, startWalk }) {
           /* 用預設 */
         }
         if (v?.lat && v?.lon) map.setView([v.lat, v.lon], v.zoom || 15, { animate: false })
-        else map.setView([DEMO.start.lat, DEMO.start.lon], 15, { animate: false })
+        else map.setView([23.7, 120.95], 8, { animate: false })
       }
       return
     }
@@ -385,7 +388,7 @@ export function mapView({ openReport, startWalk }) {
         interactive: false,
       }),
     ]).addTo(map)
-    if (!autoRoute) fitRoute(animate)
+    if (!autoRoute) fitRoute(false)
   }
 
   function fitRoute(animate = true) {
@@ -492,7 +495,7 @@ export function mapView({ openReport, startWalk }) {
   function drawHotspots() {
     hsLayer.clearLayers()
     markers.clear()
-    selected = null
+    selected = hotspots.find(h => h.id === selected?.id) || null
     hotspots.forEach((h) => {
       const m = L.marker([h.lat, h.lon], {
         icon: hotspotIcon(h, h.rank),
@@ -540,6 +543,7 @@ export function mapView({ openReport, startWalk }) {
     const cell = e.target.closest('.hs-cell')
     if (cell) {
       const h = hotspots.find((x) => x.id === +cell.dataset.id)
+      if (!h) return
       if (selected?.id === h.id) openReport(h)
       else select(h, false)
       return
@@ -547,6 +551,43 @@ export function mapView({ openReport, startWalk }) {
     const act = e.target.closest('[data-act]')?.dataset.act
     if (!act) return
     if (act === 'plan') return openPlanner()
+    if (act === 'navigate' && state.route) {
+      if (!guardianAvailable()) return guardianMenu()
+      if (walk || guardianState.simulating) return toast('請先停止模擬行走')
+      if (navigating) return endNavigation()
+      keepNearby = guardianState.running
+      navButton.disabled = true
+      try {
+        if (!keepNearby) await startGuardian()
+        if (!state.route) {
+          if (!keepNearby) await stopGuardian()
+          return
+        }
+        setNavigating(true)
+        follow(true)
+        setSnap(MINI)
+        offerBubblePermission()
+      } catch (error) {
+        toastError(error.message || '請確認定位權限')
+      } finally { navButton.disabled = false }
+      return
+    }
+    if (act === 'toggle-live') {
+      if (!guardianAvailable()) return guardianMenu()
+      if (walk) return toast('請先停止模擬行走')
+      const button = $('[data-act="toggle-live"]', page)
+      button.disabled = true
+      try {
+        if (guardianState.running) await stopGuardian()
+        else {
+          await startGuardian()
+          offerBubblePermission()
+        }
+      } catch (error) {
+        toastError(error.message || '請確認定位權限')
+      } finally { button.disabled = false }
+      return
+    }
     if (act === 'guardian') return guardianMenu()
     if (act === 'demo') return setRoute(DEMO)
     if (act === 'explore') {
@@ -595,7 +636,7 @@ export function mapView({ openReport, startWalk }) {
       return
     }
     if (!map) return
-    if (act === 'locate') tracking ? follow() : locate()
+    if (act === 'locate') tracking ? follow(true) : locate()
     if (act === 'fit') {
       if (state.route) fitRoute()
       else locate()
@@ -621,6 +662,12 @@ export function mapView({ openReport, startWalk }) {
     map.flyTo(target, zoom, { duration: 0.6 })
   }
 
+  function endNavigation() {
+    setNavigating(false)
+    if (!keepNearby) stopGuardian().catch(() => toastError('請確認背景守護是否已關閉'))
+    keepNearby = false
+  }
+
   function beginWalk(speed) {
     if (!map || document.querySelector('.walk-panel')) return
     if ((state.route?.points?.length || 0) < 2) {
@@ -632,9 +679,9 @@ export function mapView({ openReport, startWalk }) {
     } catch {
       /* 地圖動畫中偶爾會丟例外，不影響 */
     }
+    cancelAnimationFrame(motionFrame)
     page.classList.add('walking')
     meMarker?.remove()
-    syncWatch()
     try {
       walk = startWalk({
         map,
@@ -653,13 +700,13 @@ export function mapView({ openReport, startWalk }) {
   function endWalk() {
     walk = null
     page.classList.remove('walking')
-    syncWatch()
     if (guardianState.running) renderGuardian(guardianState)
     if (!meMarker) return
     meMarker.addTo(map)
   }
 
   function select(h, fromMap) {
+    clearTimeout(moveTimer)
     haptic(8)
     if (selected) markers.get(selected.id)?.setIcon(hotspotIcon(selected, selected.rank))
     selected = h
@@ -746,7 +793,11 @@ export function mapView({ openReport, startWalk }) {
     try {
       const r = state.route
       if (v === 'gps') await startGuardian()
-      else if (v === 'nav') await startGuardian({ mode: r.mode })
+      else if (v === 'nav') {
+        await startGuardian({ mode: r.mode })
+        keepNearby = false
+        setNavigating(true)
+      }
       else
         await startGuardian({
           simulate: r.points,
@@ -792,8 +843,13 @@ export function mapView({ openReport, startWalk }) {
     pill.hidden = !g.running
     page.classList.toggle('guardian-demo', g.running && g.simulating)
     $('[data-act="guardian"].fab', page)?.classList.toggle('on', !!g.running)
+    $('[data-act="toggle-live"]', page)?.setAttribute('aria-pressed', String(g.running))
     $('.q-guard', page).textContent = g.running ? (g.simulating ? '模擬中' : '守護中') : '未開啟'
     if (!g.running) {
+      if (navigating) {
+        setNavigating(false)
+        toastError('背景定位已停止，請重新開始導航')
+      }
       if (tracking) stopTracking()
       if (guardianDemo) {
         guardianDemo = false
@@ -807,14 +863,16 @@ export function mapView({ openReport, startWalk }) {
     if (g.running) {
       // App 內模擬交給背景時，前景仍由模擬圖示負責定位。
       if (map && g.source !== 'walk' && Number.isFinite(g.lat) && Number.isFinite(g.lon)) {
-        if (walk || document.hidden) return
+        if (walk || document.hidden || (g.simulating && navigating)) return
         guardianDemo = g.simulating
-        // 原生守護提供初始位置，前景連續定位接手後只使用同一組座標。
-        if (guardianDemo || !tracking) {
-          const point = [g.lat, g.lon]
-          if (!guardianDemo) lastGpsPoint = point
+        const point = [g.lat, g.lon]
+        if (guardianDemo) {
           showMyPosition(point)
-          followPosition(map, point, { panel: sheet, side: matchMedia(WIDE).matches, zoom: 17 })
+          followPosition(map, point, { panel: sheet, side: matchMedia(WIDE).matches })
+        } else if (!g.simulating && Number.isFinite(g.fixTime)) {
+          ride.update({ timestamp: g.fixTime, coords: {
+            latitude: g.lat, longitude: g.lon, accuracy: g.accuracy,
+          } })
         }
       }
       $('.g-sub', page).textContent = g.nearest
@@ -834,17 +892,39 @@ export function mapView({ openReport, startWalk }) {
 
 
   /* 我的位置（Capacitor 原生定位；平板沒 GPS 時提示） */
-  async function locate() {
+  async function offerBubblePermission() {
     try {
+      if (alertPrefs().style === 'bubble' && !await overlayAllowed()) {
+        toast('點此授權在其他 App 上顯示護航小球', {
+          icon: 'shield', ms: 7500, onClick: () => requestOverlay().catch(() => {}),
+        })
+      }
+    } catch { /* 權限提示不影響定位。 */ }
+  }
+
+  let initialLocate = true
+  let locating = false
+  async function locate(quiet = false) {
+    if (locating) return
+    locating = true
+    try {
+      if (guardianAvailable()) {
+        let permission = await Geolocation.checkPermissions()
+        if (permission.location === 'prompt' || (!quiet && permission.location !== 'granted'))
+          permission = await Geolocation.requestPermissions({ permissions: ['location'] })
+        if (permission.location !== 'granted') throw Error('需要定位權限')
+      }
       const p = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 10000 })
       if (tracking) return follow()
       const ll = [p.coords.latitude, p.coords.longitude]
-      if (walk || tracking) return
+      if (walk || tracking || (quiet && state.route)) return
       lastGpsPoint = ll
       showMyPosition(ll)
       focusPoint(ll, 17)
     } catch {
-      toastError('無法取得定位（平板可能沒有 GPS），可改用「模擬行走」')
+      if (!quiet) toastError('無法取得目前位置，請檢查定位權限與 GPS')
+    } finally {
+      locating = false
     }
   }
 
@@ -864,7 +944,7 @@ export function mapView({ openReport, startWalk }) {
   const snaps = () => {
     const h = sheet.getBoundingClientRect().height
     return [
-      Math.max(0, h - bottomOf('.ap-search', 76)),
+      Math.max(0, h - bottomOf(navigating ? '.nav-row' : '.ap-search', 76)),
       Math.max(0, h - bottomOf('.ap-quick', 300)),
       h * 0.4,
       0,
@@ -900,7 +980,7 @@ export function mapView({ openReport, startWalk }) {
     if (drag?.moving) sheet.style.transform = `translateY(${drag.cur}px)`
   }
   function dragStart(y, target) {
-    if (matchMedia(WIDE).matches) return
+    if (target.closest('.ap-clear, .nav-start') || matchMedia(WIDE).matches) return
     drag = {
       y0: y,
       base: snaps()[snapIdx],
@@ -991,6 +1071,9 @@ export function mapView({ openReport, startWalk }) {
       if (map) load()
     }
     if (type === 'route' && map) {
+      clearTimeout(moveTimer)
+      map.closePopup()
+      if (!payload && navigating) endNavigation()
       walk?.stop()
       if (!autoRoute) ride.reset()
       lastExplore = null
@@ -1008,10 +1091,7 @@ export function mapView({ openReport, startWalk }) {
       ride.reset()
       load()
     }
-    if (type === 'guardian') {
-      syncWatch()
-      renderGuardian(payload)
-    }
+    if (type === 'guardian') renderGuardian(payload)
   })
 
   renderHeader()
@@ -1021,7 +1101,10 @@ export function mapView({ openReport, startWalk }) {
       requestAnimationFrame(() => {
         initMap()
         map.invalidateSize()
-        syncWatch()
+        if (initialLocate && guardianAvailable()) {
+          initialLocate = false
+          if (!guardianState.running) locate(true)
+        }
         if (tracking && !paused) follow()
         setSnap(snapIdx)
         if (walk) walk.recenter()

@@ -270,6 +270,7 @@ export function openPlanner() {
         `/api/geo/route?from=${from.lat},${from.lon}&to=${to.lat},${to.lon}&mode=${useMode}`,
         { timeout: 40000 }
       )
+      if (!m.el.isConnected || m.el.classList.contains('out') || state.route !== cur) return
       remember(from)
       remember(to)
       setRoute({

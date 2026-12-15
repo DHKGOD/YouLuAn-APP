@@ -83,6 +83,14 @@ export async function speak(text) {
   }
 }
 
+function sameJunction(a, b) {
+  const roads = road => String(road.name || '').replace(/\s+/g, '').split(/[/／]/).sort()
+  const first = roads(a), second = roads(b)
+  const distance = L.latLng(a.lat, a.lon).distanceTo([b.lat, b.lon])
+  if (first.length > 1 && second.length > 1) return first.join('/') === second.join('/') && distance <= 70
+  return distance <= 35
+}
+
 export function startWalk({
   map,
   hotspots,
@@ -223,7 +231,7 @@ export function startWalk({
       updatePosition(pos)
       $('.walk-prog', panel).style.width = `${(dist / total) * 100}%`
       const ahead = hotspots
-        .filter((h) => h.along_m >= dist - 10)
+        .filter((h) => h.along_m >= dist - 10 && !alerted.has(h.id) && levelPasses(h.level, prefs))
         .sort((a, b) => a.along_m - b.along_m)[0]
       if (ahead) {
         const gap = ahead.along_m - dist
@@ -232,6 +240,12 @@ export function startWalk({
         )}）`
         if (gap <= ALERT_AT && !alerted.has(ahead.id)) {
           alerted.add(ahead.id)
+          if (levelPasses(ahead.level, prefs)) {
+            for (const other of hotspots) {
+              if (sameJunction(ahead, other))
+                alerted.add(other.id)
+            }
+          }
           ahead.__ahead = Math.max(10, gap)
           if (levelPasses(ahead.level, prefs)) showAlert(ahead) // 低於設定等級的路口不提醒
         }
