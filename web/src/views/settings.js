@@ -222,7 +222,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
       <div class="card t-footnote c-2" style="margin-top:12px;line-height:1.6">
         ${icon('info')} ${DISCLAIMER}。<br>
         資料來源：內政部警政署「即時交通事故資料(A2類)」115 年（政府資料開放平臺）。<br>
-        地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者；地名搜尋與路線：OpenStreetMap Nominatim、OSRM。天氣：中央氣象署開放資料。<br>
+        地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者；地名搜尋：Photon；新北市門牌：<a href="https://data.ntpc.gov.tw/dataset/168887" target="_blank" rel="noopener">新北市政府民政局</a>。路線：OSRM。天氣：中央氣象署開放資料。<br>
         輔仁大學 資料庫課程專題。
       </div>
     </div>`

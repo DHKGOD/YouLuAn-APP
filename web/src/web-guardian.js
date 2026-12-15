@@ -1,3 +1,4 @@
+import { createFixFilter } from './ride.js'
 import { api } from './api.js'
 import { alertPrefs, levelPasses } from './alerts.js'
 import { elderMode } from './family.js'
@@ -9,12 +10,14 @@ const DISTANCES = { foot: 60, bike: 120, car: 220 }
 const SEARCH_RADIUS = 750
 const REFRESH_DISTANCE = 120
 const MIN_REQUEST_GAP = 5000
-const MAX_POSITION_AGE = 20000
+const MAX_POSITION_AGE = 10000
 const ALERT_COOLDOWN = 10 * 60 * 1000
 
-export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
+export function createWebGuardian({ onStatus, onPosition, onOpenReport, onInvalid = () => {} }) {
   let enabled = false
   let watchId = null
+  let expiryTimer
+  let filter
   let generation = 0
   let mode = 'foot'
   let location = null
@@ -57,16 +60,32 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
 
   async function onLocation(position, run) {
     if (!active(run)) return
-    const { latitude, longitude, accuracy } = position.coords
-    if (!Number.isFinite(accuracy) || accuracy > 60 || Date.now() - position.timestamp > MAX_POSITION_AGE) {
+    // 部分 WebKit 環境回傳微秒，先統一成毫秒再判斷新舊。
+    if (position.timestamp > 1e14) {
+      position = { coords: position.coords, timestamp: position.timestamp / 1000 }
+    }
+    const { latitude, longitude } = position.coords
+    const quality = filter(position)
+    if (quality === 'ignore') return
+    if (quality !== 'ok') {
+      clearTimeout(expiryTimer)
       location = null
+      onInvalid()
       onStatus('定位精度不足，暫停提醒')
       return
     }
+    clearTimeout(expiryTimer)
+    expiryTimer = setTimeout(() => {
+      if (!active(run)) return
+      location = null
+      onInvalid()
+      onStatus('定位逾時，等候新位置')
+    }, Math.max(0, MAX_POSITION_AGE - (Date.now() - position.timestamp)))
     const point = L.latLng(latitude, longitude)
     const first = !location && !area && lastRequest === -Infinity
-    location = { point, timestamp: position.timestamp }
-    onPosition(point, first)
+    location = { point, timestamp: position.timestamp, accuracy: Math.ceil(position.coords.accuracy) }
+    if (area) onStatus(`前景提醒中・±${location.accuracy} m`)
+    onPosition(point, first, position)
     const moved = !area || area.center.distanceTo(point) >= REFRESH_DISTANCE
     const expired = area && Date.now() - area.loadedAt >= 60000
     if (area) checkHotspots()
@@ -80,7 +99,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
       if (!active(run)) return
       area = { center: point, hotspots: data.hotspots, loadedAt: Date.now() }
       if (location) {
-        onStatus('前景提醒中')
+        onStatus(`前景提醒中・±${location.accuracy} m`)
         checkHotspots()
       }
     } catch {
@@ -91,6 +110,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
   }
 
   function clearLocation() {
+    clearTimeout(expiryTimer)
     generation += 1
     if (watchId !== null) navigator.geolocation.clearWatch(watchId)
     watchId = null
@@ -109,6 +129,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
   }
 
   function watch() {
+    filter = createFixFilter()
     const run = generation
     onStatus('等候定位')
     watchId = navigator.geolocation.watchPosition(
@@ -119,11 +140,13 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
           stop()
           onStatus('請允許網站定位')
         } else {
+          clearTimeout(expiryTimer)
           location = null
+          onInvalid()
           onStatus('等候可用的定位訊號')
         }
       },
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
     )
   }
 
@@ -140,6 +163,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport }) {
 
   return {
     get enabled() { return enabled },
+    get mode() { return mode },
     start(selectedMode) {
       if (enabled) return
       if (!window.isSecureContext || !navigator.geolocation) {

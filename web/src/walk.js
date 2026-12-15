@@ -6,7 +6,7 @@ import { isNative } from './api.js'
 import { guardianState, handoffWalk, takeBackWalk, walkAlert } from './guardian.js'
 import { alertPrefs, levelPasses } from './alerts.js'
 import { icon } from './icons.js'
-import { L, simulationMarker } from './map-utils.js'
+import { L, followPosition, simulationMarker } from './map-utils.js'
 import { $, LEVEL, el, esc, fmt, haptic, segmented } from './ui.js'
 
 const TRANSPORT = [
@@ -110,6 +110,7 @@ export function startWalk({
   if (!map || document.querySelector('.walk-panel')) return
   const cum = cumulative(ROUTE.points)
   const total = cum.at(-1)
+  if (!(total > 0)) throw new Error('起點和終點不能相同')
   let transportIndex = Math.max(0, TRANSPORT.findIndex((mode) => mode.routeMode === ROUTE.mode))
   let transport = TRANSPORT[transportIndex]
   let dist = 0
@@ -122,11 +123,6 @@ export function startWalk({
   const orderedHotspots = hotspots.filter((road) => Number.isFinite(road.along_m))
     .sort((a, b) => a.along_m - b.along_m)
   const marker = L.marker(ROUTE.points[0], { icon: simulationMarker(transport.icon), zIndexOffset: 2000 }).addTo(map)
-  try {
-    map.flyTo(ROUTE.points[0], 17, { duration: 0.8 })
-  } catch {
-    map.setView(ROUTE.points[0], 17, { animate: false })
-  }
 
   const panel = el(`
     <div class="walk-panel" style="position:fixed;left:12px;right:12px;bottom:calc(var(--tabbar-h) + 12px);z-index:60;max-width:560px;margin:0 auto">
@@ -139,25 +135,33 @@ export function startWalk({
             <div class="t-footnote c-2 walk-speed-value"></div>
             <div class="t-footnote c-2 walk-next">準備出發</div>
           </div>
-          <button class="fab" data-w="toggle" style="border-radius:50%;width:44px;height:44px;background:var(--fill)">${icon(
+          <button class="fab" data-w="toggle" aria-label="暫停模擬" style="border-radius:50%;width:44px;height:44px;background:var(--fill)">${icon(
             'pause'
           )}</button>
-          <button class="fab" data-w="stop" style="border-radius:50%;width:44px;height:44px;background:var(--fill);color:var(--red)">${icon(
+          <button class="fab" data-w="stop" aria-label="結束模擬" style="border-radius:50%;width:44px;height:44px;background:var(--fill);color:var(--red)">${icon(
             'xmark'
           )}</button>
         </div>
-        <div class="hbar-track" style="height:6px"><div class="walk-prog" style="height:100%;width:0;background:var(--blue);border-radius:3px"></div></div>
-        <div class="walk-transport">
-          <input type="range" min="0" max="${TRANSPORT.length - 1}" step="1" value="${transportIndex}" aria-label="交通方式">
-          <div class="walk-transport-labels">
-            ${TRANSPORT.map((mode, i) => `<button type="button" data-transport="${i}" aria-label="${mode.title || mode.label}">${mode.label}</button>`).join('')}
+        <button type="button" class="walk-fold link-btn" data-w="fold" aria-expanded="true" aria-controls="walk-options">收起控制</button>
+        <div id="walk-options">
+          <div class="hbar-track" style="height:6px"><div class="walk-prog" style="height:100%;width:0;background:var(--blue);border-radius:3px"></div></div>
+          <div class="walk-transport">
+            <input type="range" min="0" max="${TRANSPORT.length - 1}" step="1" value="${transportIndex}" aria-label="交通方式">
+            <div class="walk-transport-labels">
+              ${TRANSPORT.map((mode, i) => `<button type="button" data-transport="${i}" aria-label="${mode.title || mode.label}">${mode.label}</button>`).join('')}
+            </div>
+            <div class="t-footnote c-2 walk-rail-note" hidden>沿目前路線比較快速軌道的速度，道路提醒暫停。</div>
           </div>
-          <div class="t-footnote c-2 walk-rail-note" hidden>沿目前路線比較快速軌道的速度，道路提醒暫停。</div>
+          <div class="seg-speed"></div>
         </div>
-        <div class="seg-speed"></div>
       </div>
     </div>`)
   document.body.appendChild(panel)
+  function updatePosition(point, zoom) {
+    marker.setLatLng(point)
+    if (panel.getClientRects().length) followPosition(map, point, { panel, zoom })
+  }
+  updatePosition(ROUTE.points[0], 17)
   const slider = $('.walk-transport input', panel)
   function renderTransport() {
     const label = transport.title || transport.label
@@ -204,6 +208,18 @@ export function startWalk({
 
   // 第一次互動時解鎖音效（瀏覽器規定要使用者觸發）
   if (prefs.sound) prepareAlertSound()
+
+  function setPlaybackButton(label, symbol) {
+    const button = $('[data-w="toggle"]', panel)
+    button.innerHTML = icon(symbol)
+    button.setAttribute('aria-label', label)
+  }
+
+  function pause() {
+    if (!playing) return
+    playing = false
+    setPlaybackButton('繼續模擬', 'play')
+  }
 
   function clearAlert() {
     clearTimeout(alertTimer)
@@ -252,13 +268,7 @@ export function startWalk({
       const previousDist = dist
       dist = Math.min(total, dist + (transport.kmh / 3.6) * speed * dt)
       const pos = positionAt(ROUTE.points, cum, dist)
-      marker.setLatLng(pos)
-      try {
-        if (!map.getBounds().pad(-0.25).contains(pos))
-          map.panTo(pos, { animate: true, duration: 0.5 })
-      } catch {
-        /* MapLibre 動畫中偶爾換算座標失敗：下一格再跟 */
-      }
+      updatePosition(pos)
       $('.walk-prog', panel).style.width = `${(dist / total) * 100}%`
       const ahead = orderedHotspots.find((road) => road.along_m >= dist - 10)
       if (transport.routeMode === 'transit') {
@@ -270,8 +280,8 @@ export function startWalk({
         // 加速時也比對這一格移動經過的路口，避免跨過才檢查。
         const danger = orderedHotspots.find((road) => road.along_m >= previousDist - 10
           && road.along_m <= dist + transport.alertMeters * prefs.distance
-          && levelPasses(road.level, prefs))
-        if (danger && !alerted.has(danger.id)) {
+          && !alerted.has(road.id) && levelPasses(road.level, prefs))
+        if (danger) {
           alerted.add(danger.id)
           showAlert(danger, Math.max(0, danger.along_m - dist))
         }
@@ -280,7 +290,7 @@ export function startWalk({
         playing = false
         if (prefs.voice) speak(`已抵達目的地，${ROUTE.end.name}`)
         $('.walk-next', panel).textContent = `已抵達 ${ROUTE.end.name}`
-        $('[data-w="toggle"]', panel).innerHTML = icon('refresh')
+        setPlaybackButton('重新模擬', 'refresh')
       }
     }
     requestAnimationFrame(tick)
@@ -300,7 +310,15 @@ export function startWalk({
         playing = !playing
       }
       last = performance.now()
-      e.target.closest('[data-w]').innerHTML = icon(playing ? 'pause' : 'play')
+      setPlaybackButton(playing ? '暫停模擬' : '繼續模擬', playing ? 'pause' : 'play')
+    }
+    if (w === 'fold') {
+      const button = e.target.closest('[data-w]')
+      const options = $('#walk-options', panel)
+      options.hidden = !options.hidden
+      button.setAttribute('aria-expanded', String(!options.hidden))
+      button.textContent = options.hidden ? '展開控制' : '收起控制'
+      updatePosition(marker.getLatLng())
     }
     if (w === 'stop') stop()
     if (w === 'open') onOpenReport?.(e.target.closest('[data-w]').__h)
@@ -312,8 +330,7 @@ export function startWalk({
   const listeners = []
   const pauseWebsite = () => {
     if (isNative() || !document.hidden || !playing) return
-    playing = false
-    $('[data-w="toggle"]', panel).innerHTML = icon('play')
+    pause()
     $('.walk-next', panel).textContent = '模擬已暫停，回來後按播放繼續'
     try { speechSynthesis.cancel() } catch {}
   }
@@ -355,29 +372,36 @@ export function startWalk({
       if (x.along_m < dist) alerted.add(x.id)
     }) // 背景已經提醒過
     last = performance.now()
+    if (!panel.isConnected) return
+    updatePosition(positionAt(ROUTE.points, cum, dist))
     if (dist >= total) {
-      marker.setLatLng(ROUTE.points.at(-1))
       $('.walk-next', panel).textContent = `已抵達 ${ROUTE.end.name}`
       $('.walk-prog', panel).style.width = '100%'
       playing = false
-      $('[data-w="toggle"]', panel).innerHTML = icon('refresh')
+      setPlaybackButton('重新模擬', 'refresh')
     }
+  }
+  function keepListener(listener) {
+    if (panel.isConnected) listeners.push(listener)
+    else return listener.remove()
   }
   if (isNative()) {
     CapApp.addListener('pause', onBackground)
-      .then((l) => listeners.push(l))
+      .then(keepListener)
       .catch(() => {})
     CapApp.addListener('resume', onForeground)
-      .then((l) => listeners.push(l))
+      .then(keepListener)
       .catch(() => {})
   }
 
   function stop() {
+    if (!panel.isConnected) return
     document.removeEventListener('visibilitychange', pauseWebsite)
     listeners.forEach((l) => l.remove())
     if (handoff) {
       handoff = null
-      takeBackWalk().catch(() => {})
+      // 等原生服務交接完成後再停止，避免停止後才開啟背景模擬。
+      handing.then(() => takeBackWalk()).catch(() => {})
     }
     panel.remove()
     frame?.remove()
@@ -391,5 +415,9 @@ export function startWalk({
     if (isNative()) TextToSpeech.stop().catch(() => {})
     onStop?.()
   }
-  return { stop }
+  return {
+    stop,
+    pause,
+    recenter: () => updatePosition(marker.getLatLng()),
+  }
 }

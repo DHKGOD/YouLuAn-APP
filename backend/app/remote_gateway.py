@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 import httpx
 from .web_files import website_asset
 
@@ -27,7 +27,8 @@ POST_PATHS = {"api/routes", "api/hotspots/route"}
 
 
 def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
-                   transport=None, rate_limit: int = 120, web_root: Path | None = None) -> FastAPI:
+                   transport=None, rate_limit: int = 120, web_root: Path | None = None,
+                   android_update_root: Path | None = None) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", secret):
         raise ValueError("外出連線通行碼尚未設定")
     target = urlsplit(upstream)
@@ -64,6 +65,23 @@ def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
     async def forward(access_code: str, path: str, request: Request):
         if not hmac.compare_digest(access_code.encode(), secret.encode()):
             return Response(status_code=404)
+        if path.startswith('android-update/'):
+            if android_update_root is None or request.method != 'GET':
+                return Response(status_code=404)
+            name = path.removeprefix('android-update/')
+            root = android_update_root.resolve()
+            if name == 'manifest.json':
+                media_type = 'application/json'
+            elif re.fullmatch(r'YouLuAn-[0-9]+\.[0-9]+\.[0-9]+\.apk', name):
+                media_type = 'application/vnd.android.package-archive'
+            else:
+                return Response(status_code=404)
+            update = (root / name).resolve()
+            if update.parent != root or not update.is_file():
+                return Response(status_code=404)
+            return FileResponse(update, media_type=media_type, headers={
+                'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'
+            })
         if not path.startswith('api/'):
             if web_root is None or request.method != 'GET':
                 return Response(status_code=404)
@@ -158,4 +176,5 @@ def gateway_app():
     if not web_root.is_absolute():
         web_root = root / web_root
     return create_gateway(values.get("REMOTE_ACCESS_KEY", ""),
-                          f"http://127.0.0.1:{api_port}", web_root=web_root)
+                          f"http://127.0.0.1:{api_port}", web_root=web_root,
+                          android_update_root=root / "dist" / "android-updates")

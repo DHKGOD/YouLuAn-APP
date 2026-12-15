@@ -125,12 +125,12 @@ export function openPlanner() {
       : kind === 'recent'
       ? 'var(--gray)'
       : 'var(--red)'
+    const detail = [p.area || p.sub, p.approximate ? '道路位置・未找到門牌' : '', p.source === 'ntpc' ? '新北市政府門牌資料' : ''].filter(Boolean).join('・')
     return `<button class="cell tappable" data-k="${kind}" data-i="${i}" style="--sep-inset:58px">
       <span class="cell-icon" style="background:${color};border-radius:50%">${icon(ic)}</span>
       <span class="cell-main"><span class="cell-title" style="display:block">${esc(p.name)}</span>
       ${
-        p.area || p.sub
-          ? `<span class="cell-sub" style="display:block">${esc(p.area || p.sub)}</span>`
+        detail ? `<span class="cell-sub" style="display:block">${esc(detail)}</span>`
           : ''
       }</span></button>`
   }
@@ -159,11 +159,10 @@ export function openPlanner() {
       }`
   }
 
-  async function search(q) {
-    const my = ++seq
+  async function search(q, my) {
     results.innerHTML = '<div class="section-header">搜尋中…</div>'
     try {
-      const near = state.route?.start
+      const near = from?.lat != null ? from : state.route?.start
       const rows = await api(
         `/api/geo/search?q=${encodeURIComponent(q)}${
           near ? `&lat=${near.lat}&lon=${near.lon}` : ''
@@ -191,24 +190,35 @@ export function openPlanner() {
     else to = null
     go.disabled = true
     clearTimeout(timer)
+    const my = ++seq
     const q = e.target.value.trim()
     if (!q) return showDefaults()
-    timer = setTimeout(() => search(q), 450)
+    results.innerHTML = ''
+    timer = setTimeout(() => search(q, my), 450)
   }
   inFrom.addEventListener('input', (e) => onInput('from', e))
   inTo.addEventListener('input', (e) => onInput('to', e))
   inFrom.addEventListener('focus', () => {
+    clearTimeout(timer)
+    seq += 1
     active = 'from'
     inFrom.select()
     if (!inFrom.value || from) showDefaults()
+    else onInput('from', { target: inFrom })
   })
   inTo.addEventListener('focus', () => {
+    clearTimeout(timer)
+    seq += 1
     active = 'to'
     inTo.select()
     if (!inTo.value || to) showDefaults()
+    else onInput('to', { target: inTo })
   })
 
   $('.swap', content).addEventListener('click', () => {
+    clearTimeout(timer)
+    seq += 1
+    results.innerHTML = ''
     ;[from, to] = [to, from]
     haptic(6)
     sync()
@@ -218,6 +228,8 @@ export function openPlanner() {
     const b = e.target.closest('[data-k]')
     if (!b) return
     const k = b.dataset.k
+    clearTimeout(timer)
+    const my = ++seq
     if (k === 'demo') {
       setRoute(DEMO)
       m.close()
@@ -231,6 +243,7 @@ export function openPlanner() {
         return toastError('無法取得目前位置，請改用搜尋')
       }
     } else p = k === 'recent' ? recent()[+b.dataset.i] : lastResults[+b.dataset.i]
+    if (!p || my !== seq) return
     if (active === 'from') from = p
     else to = p
     haptic(6)
@@ -284,7 +297,7 @@ export function openPlanner() {
       .then((p) => {
         if (from?.here) {
           from = p
-          sync()
+          renderMode()
         }
       })
       .catch(() => {

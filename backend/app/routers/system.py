@@ -58,16 +58,19 @@ def stats() -> dict[str, Any]:
         for table_name, label in TABLES:
             row_count = connection.execute(f"SELECT count(*) AS n FROM {table_name}").fetchone()["n"]
             table_counts.append({"table": table_name, "label": label, "rows": row_count})
+        # 借用主機的 API 帳號只有讀取權，information_schema 會隱藏部分外鍵。
         relations = connection.execute("""
-            SELECT tc.table_name AS child, kcu.column_name AS column, ccu.table_name AS parent
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-            JOIN information_schema.constraint_column_usage ccu
-              ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-            WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'
-              AND tc.table_name <> 'user_report' AND ccu.table_name <> 'user_report'
-            ORDER BY child, kcu.column_name""").fetchall()
+            SELECT child.relname AS child, attr.attname AS column, parent.relname AS parent
+            FROM pg_constraint fk
+            JOIN pg_class child ON child.oid = fk.conrelid
+            JOIN pg_class parent ON parent.oid = fk.confrelid
+            JOIN pg_namespace ns ON ns.oid = child.relnamespace
+            JOIN pg_attribute attr ON attr.attrelid = child.oid AND attr.attnum = ANY(fk.conkey)
+            WHERE fk.contype = 'f' AND ns.nspname = 'public'
+              AND child.relname = ANY(%s) AND parent.relname = ANY(%s)
+            ORDER BY child, attr.attname""", (
+                [name for name, _ in TABLES], [name for name, _ in TABLES],
+            )).fetchall()
         monthly_counts = connection.execute("""SELECT year, month, count(*) AS n FROM accident GROUP BY year, month
                               ORDER BY year, month""").fetchall()
     monthly_report = []

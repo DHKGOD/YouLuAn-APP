@@ -67,6 +67,7 @@ function switchTab(id) {
 
 function openReport(hotspot, back) {
   if (!hotspot) return
+  mapPage.pauseWalk()
   let backLabel = '返回'
   if (current === 'map') backLabel = '地圖'
   if (current === 'rank') backLabel = '排行'

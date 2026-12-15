@@ -1,0 +1,114 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createFixFilter, createRide, distanceToRoute } from '../src/ride.js'
+
+const end = { lat: 25, lon: 121.02, name: '終點' }
+const original = { end, mode: 'bike', points: [[25,121],[25,121.02]] }
+const result = { points: [[25.001,121.01],[25,121.02]], distance_m: 1234, duration_s: 90 }
+
+function setup(request = async () => result) {
+  let time = Date.now() - 9000
+  const data = { route: original, sent: [], shown: [], applied: [] }
+  const ride = createRide({
+    getRoute: () => data.route,
+    request(url) { data.sent.push(url); return request() },
+    display: p => data.shown.push(p),
+    notify() {},
+    apply: r => data.applied.push(r),
+  })
+  data.fix = (ms, latitude = 25.001, accuracy = 8, longitude = 121.01) =>
+    ride.update({ timestamp: time + ms, coords: { latitude, longitude, accuracy } })
+  data.reset = ride.reset
+  return data
+}
+
+test('量到線段中間、端點及重複點', () => {
+  assert.ok(distanceToRoute([25,121.01], original.points) < 1)
+  assert.ok(distanceToRoute([25,121.021], original.points) > 90)
+  assert.ok(distanceToRoute([25.001,121], [[25,121],[25,121]]) > 110)
+})
+test('持續跟隨，偏離滿五秒才重算，保留終點與交通方式', async () => {
+  const d = setup()
+  await d.fix(0)
+  await d.fix(4999)
+  assert.equal(d.sent.length, 0)
+  await d.fix(5000)
+  assert.equal(d.shown.length, 3)
+  assert.match(d.sent[0], /from=25.001,121.01&to=25,121.02&mode=bike/)
+  assert.equal(d.applied[0].end, end)
+  assert.deepEqual(d.applied[0].points, result.points)
+})
+test('定位飄移、過期、回到原路、探索及展示模式均不誤觸', async () => {
+  for (const route of [original, null, { ...original, demo: true }]) {
+    const d = setup()
+    d.route = route
+    await d.fix(-20000)
+    assert.equal(d.shown.length, 0)
+    await d.fix(0)
+    if (route === original) {
+      await d.fix(2000,25)
+      await d.fix(3000)
+      await d.fix(6000,25.001,42)
+    }
+    await d.fix(8500)
+    assert.equal(d.sent.length, 0)
+  }
+})
+test('請求不重疊，停止、返回或換路線後丟棄舊回應', async () => {
+  for (const cancel of [d => d.reset(), d => d.fix(7000,25), d => { d.route = null }]) {
+    let resolve
+    const d = setup(() => new Promise(done => { resolve = done }))
+    await d.fix(0)
+    const pending = d.fix(5000)
+    await d.fix(6000)
+    await cancel(d)
+    resolve(result)
+    await pending
+    assert.equal(d.sent.length, 1)
+    assert.equal(d.applied.length, 0)
+  }
+})
+test('網路失敗與無效路線保留原路線，冷卻期間不連續請求', async () => {
+  for (const request of [async () => { throw Error() }, async () => ({ points: [] })]) {
+    const d = setup(request)
+    await d.fix(0)
+    await d.fix(5000)
+    await d.fix(8000)
+    assert.equal(d.sent.length, 1)
+    assert.equal(d.applied.length, 0)
+  }
+})
+
+test('過期、亂序和單筆跨街跳點不移動地圖，後續一致時恢復', () => {
+  const filter = createFixFilter()
+  const now = Date.now()
+  const fix = (age, latitude, accuracy = 5) => filter({
+    timestamp: now - age, coords: { latitude, longitude: 121, accuracy },
+  })
+  assert.equal(fix(12000, 25), 'invalid')
+  assert.equal(fix(6000, 25), 'ok')
+  assert.equal(fix(7000, 25), 'ignore')
+  assert.equal(fix(5000, 25.005), 'jump')
+  assert.equal(fix(4000, 25.00001), 'ok')
+  assert.equal(fix(3000, 25, 90), 'invalid')
+  assert.equal(fix(2000, 25.005), 'jump')
+  assert.equal(fix(1000, 25.00501), 'ok')
+})
+
+test('步行平行道路相隔約 33 公尺，定位誤差大時保留原路', async () => {
+  for (const accuracy of [6, 24]) {
+    const d = setup()
+    d.route = { ...original, mode: 'foot' }
+    await d.fix(0, 25.0003, accuracy)
+    await d.fix(5100, 25.0003, accuracy)
+    assert.equal(d.sent.length, accuracy === 6 ? 1 : 0)
+  }
+})
+
+test('回傳路線未連接目的地時保留原路', async () => {
+  const d = setup(async () => ({ ...result, points: [[25.001,121.01],[25,121.05]] }))
+  await d.fix(0)
+  await d.fix(5500)
+  assert.equal(d.sent.length, 1)
+  assert.equal(d.applied.length, 0)
+})

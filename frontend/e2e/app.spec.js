@@ -305,7 +305,10 @@ test('模擬行走：接近危險路口時出現紅框與提醒', async ({ page 
   // 點提醒卡片可開報告
   await panel.locator('[data-w="open"]').click()
   await expect(page.locator('.report-hero')).toBeVisible()
-  await panel.locator('[data-w="toggle"]').click() // 暫停
+  await expect(panel).toBeHidden()
+  await expect(page.locator('.alert-frame')).toBeHidden()
+  await page.locator('[data-root="map"] [data-back]').click()
+  await expect(panel.getByRole('button', { name: '繼續模擬' })).toBeVisible()
   await panel.locator('[data-w="stop"]').click()
   await expect(page.locator('.walk-panel')).toHaveCount(0)
   await expect(page.locator('.alert-frame')).toHaveCount(0)

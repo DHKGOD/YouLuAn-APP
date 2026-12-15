@@ -1238,7 +1238,27 @@ html.no-blur[data-theme="dark"] {
   color: var(--label-2);
 }
 
-/* 模擬行走時收起底部抽屜，面板直接浮在地圖上 */
+/* 起點也是藍點，模擬期間只留下代表移動位置的圖示。 */
+.map-page.walking .start-dot,
+.map-page.guardian-demo .start-dot {
+  display: none;
+}
+
+/* 模擬行走時收起底部抽屜，控制面板只出現在地圖首頁。 */
+body:not(:has(.tab-root.active .map-page:not(.cover))) :is(.walk-panel, .alert-frame) {
+  display: none;
+}
+.walk-fold {
+  align-self: flex-end;
+  padding: 4px 8px;
+}
+#walk-options {
+  display: grid;
+  gap: 10px;
+}
+#walk-options[hidden] {
+  display: none;
+}
 .map-page.walking .sheet-clip {
   transform: translateY(110%);
   transition: transform 0.4s var(--ease);
@@ -1329,4 +1349,10 @@ html.no-blur[data-theme="dark"] {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 跟隨時亮起，手動拖曳期間恢復原色。 */
+.sheet-ctrls .fab[data-act="locate"].on {
+  background: var(--blue);
+  color: #fff;
 }

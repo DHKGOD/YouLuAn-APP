@@ -161,6 +161,30 @@ export function routeBubble(text) {
   })
 }
 
+/** 把導航位置留在控制面板外的可見範圍，並保留使用者的縮放。 */
+export function followPosition(map, point, { panel, side = false, zoom = map.getZoom() } = {}) {
+  const area = map.getContainer().getBoundingClientRect()
+  if (!area.width || !area.height) return
+
+  const size = map.getSize()
+  const cover = panel?.getBoundingClientRect()
+  // 手機在抽屜上方留空間，橫向大畫面則在側欄右邊留空間。
+  const left = side && cover ? Math.max(0, Math.min(cover.right - area.left, size.x - 100)) : 0
+  const bottom = !side && cover ? Math.max(100, Math.min(cover.top - area.top, size.y)) : size.y
+  const center = L.point((left + size.x) / 2, bottom / 2)
+  const position = map.latLngToContainerPoint(point)
+
+  // 保留一小段移動空間，避免每個動畫影格都移動底圖。
+  const margin = Math.min(20, (size.x - left) / 8, bottom / 8)
+  if (zoom === map.getZoom()) {
+    if (position.distanceTo(center) > margin) map.panBy(position.subtract(center), { animate: false })
+    return
+  }
+  const offset = L.point(size.x / 2, size.y / 2).subtract(center)
+  const target = map.unproject(map.project(point, zoom).add(offset), zoom)
+  map.setView(target, zoom, { animate: false })
+}
+
 export const meIcon = () =>
   L.divIcon({
     className: '',

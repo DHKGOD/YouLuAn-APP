@@ -18,6 +18,8 @@ db/pgdata/
 db/*.log
 data/raw/
 data/interim/
+data/ntpc-addresses.sqlite3
+data/ntpc-addresses.building
 logs/
 run/
 

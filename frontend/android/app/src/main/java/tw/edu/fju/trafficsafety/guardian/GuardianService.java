@@ -88,6 +88,7 @@ public class GuardianService extends Service {
     private long lastStatusAt;
     private String lastAlertText = "";
     private boolean highAccuracy;
+    private Location previousFix, possibleJump;
     private int lastAlertId;
     private IslandOverlay island;
     private EscortBubble bubble;   // 導航護航浮動小圖示（有懸浮權限時常駐）
@@ -155,8 +156,16 @@ public class GuardianService extends Service {
             source = intent.getStringExtra("source") != null ? intent.getStringExtra("source") : "guardian";
             applyFixedHotspots(intent.getStringExtra("simHotspots"), intent.getStringExtra("simSkip"));
             stopSimulation();
-            if (sim != null && !sim.isEmpty()) startSimulation(sim);
-            else startLocationUpdates(false);
+            lastLat = lastLon = Double.NaN;
+            previousFix = possibleJump = null;
+            lastStatusAt = 0;
+            if (sim != null && !sim.isEmpty()) {
+                if (callback != null) {
+                    fused.removeLocationUpdates(callback);
+                    callback = null;
+                }
+                startSimulation(sim);
+            } else startLocationUpdates(false);
         } else {
             // 系統回收後以 START_STICKY 重新建立服務時 intent 為 null（Codex 審查 #1）：
             // 從儲存的設定恢復實際定位守護；展示模擬沒有意義，直接結束，避免顯示「守護中」卻沒有在定位
@@ -213,8 +222,23 @@ public class GuardianService extends Service {
         callback = new LocationCallback() {
             @Override
             public void onLocationResult(@NonNull LocationResult result) {
+                if (callback != this) return;
                 Location l = result.getLastLocation();
-                if (l != null) onPosition(l.getLatitude(), l.getLongitude(), l.hasSpeed() ? l.getSpeed() : -1);
+                if (l == null || !l.hasAccuracy() || l.getAccuracy() > 60) {
+                    if (!highAccuracy) startLocationUpdates(true);
+                    return;
+                }
+                long age = android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos();
+                if (age < 0 || age > 10_000_000_000L) return;
+                if (previousFix != null && l.getElapsedRealtimeNanos() <= previousFix.getElapsedRealtimeNanos()) return;
+                if (previousFix != null && improbableJump(previousFix, l)
+                        && (possibleJump == null || improbableJump(possibleJump, l))) {
+                    possibleJump = l;
+                    return;
+                }
+                previousFix = l;
+                possibleJump = null;
+                onPosition(l.getLatitude(), l.getLongitude(), l.hasSpeed() ? l.getSpeed() : -1);
             }
         };
         try {
@@ -223,6 +247,12 @@ public class GuardianService extends Service {
             Log.w(TAG, "沒有定位權限", e);
             stopSelf();
         }
+    }
+
+    private static boolean improbableJump(Location from, Location to) {
+        double seconds = (to.getElapsedRealtimeNanos() - from.getElapsedRealtimeNanos()) / 1e9;
+        double margin = from.getAccuracy() + to.getAccuracy() + 8;
+        return seconds <= 0 || (seconds < 10 && from.distanceTo(to) > margin + 55 * seconds);
     }
 
     private void onPosition(double lat, double lon, double speed) {

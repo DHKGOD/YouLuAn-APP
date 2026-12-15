@@ -20,12 +20,10 @@ test('公開APK首次設定：沒有預設位址，須向管理者取得後才�
   await expect(page.locator('.ob-srv')).toHaveValue('')
   await expect(page.locator('.ob-msg')).toContainText('向提供此 App 的管理者取得')
   expect(requests).toEqual([])
-  await page.screenshot({ path: '../dist/android-first-run.png' })
   const address = 'https://owner-server.example.invalid/CaseSensitive_Code-123'
   await page.locator('.ob-srv').fill(address)
   await page.locator('.ob-go').click()
   await expect(page.locator('.onboard')).toHaveCount(0)
   expect(requests).toContain(address + '/api/health')
   expect(await page.evaluate(() => localStorage.getItem('serverUrl'))).toBe(address)
-  await page.screenshot({ path: '../dist/android-configured-preview.png' })
 })

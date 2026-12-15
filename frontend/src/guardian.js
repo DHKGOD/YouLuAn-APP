@@ -26,7 +26,7 @@ export const guardianState = {
 function updateGuardianState(status) {
   Object.assign(
     guardianState,
-    { running: false, simulating: false, nearest: null, nearestM: null },
+    { running: false, simulating: false, nearest: null, nearestM: null, lat: null, lon: null, source: null },
     status || {}
   )
   emit('guardian', guardianState)
@@ -68,7 +68,7 @@ export async function startGuardian({ simulate, simSpeed, mode } = {}) {
   const options = { server: getServer(), mode: mode || guardianMode(), elder: elderMode() }
   if (simulate) Object.assign(options, { simulate, simSpeed: simSpeed || 6 })
   const status = await Native.start(options)
-  updateGuardianState({ ...guardianState, ...status, simulating: !!simulate })
+  updateGuardianState({ ...status, simulating: !!simulate })
   return status
 }
 

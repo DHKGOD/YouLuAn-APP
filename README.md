@@ -2,7 +2,7 @@
 
 ## 下載與使用
 
-- **Android**｜下載 [有路安 0.2.2 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.2/YouLuAn-0.2.2.apk)。安裝後向管理者索取完整伺服器位址，在 App 按「測試並儲存」。
+- **Android**｜下載 [有路安 0.2.5 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.5/YouLuAn-0.2.5.apk)。安裝後向管理者索取完整伺服器位址，在 App 按「測試並儲存」。
 - **網頁版**｜手機、平板或電腦都能開啟。用瀏覽器開啟管理者提供的完整網站位址，即可看地圖、排行、路口體檢、AI 與家人路線。允許定位後可在網頁開著時收到危險路口提醒。切到背景或鎖屏會暫停網頁定位與模擬，Android App 可另外啟用背景守護。
 - **自行部署**｜完成首次資料庫與網站建置後，Windows 主機可用「啟動兩個版本.cmd」啟動共用外出服務。操作見[外出連線說明](docs/remote-access.md)。
 
@@ -18,6 +18,27 @@
 - 想讓自己的 AI agent 帶著學：[組員入門與 agent 教學](docs/team-agent-guide.md)
 - 想看資料庫：[ER 圖](docs/er-diagram.md)／[筆數報告](docs/db-report.md)
 - 想看 AI 做了什麼：[肇因模型](docs/ai-report.md)／[雨天校正](docs/ai-report-rain.md)
+
+
+### 開啟定位與偏航重算
+
+先規劃自己的路線。網頁版按「定位提醒」選擇交通方式，Android 按「背景守護 → 開始守護」。藍點周圍的圓圈代表裝置估計的定位誤差。拖曳地圖後可按定位鍵恢復跟隨，也可以等 8 秒。
+
+精度在 30 公尺內，持續偏離至少 5 秒才會要求重算。步行以 25 公尺、騎車與開車以 40 公尺為起始門檻，定位誤差較大時放寬到誤差的兩倍。成功後重新查詢沿途危險路口，失敗則保留原路線，等候 20 秒後再判斷。重算會將目前位置、原終點和交通方式送到路線服務。
+
+地圖跟隨和重算在前景運作。網頁切到背景會暫停定位，Android 原生服務可繼續提醒。示範路線與模擬行走略過偏航重算。平行道路相距很近或多層道路重疊時，單靠 GPS 難以判定所在車道或樓層。
+
+### 路名與門牌搜尋
+
+規劃路線可輸入地標、道路或門牌。一般地點使用 [Photon](https://github.com/komoot/photon) 查詢，門牌查不到時可選取標為「道路位置」的結果。新北市可額外使用[新北市政府民政局門牌位置資料](https://data.ntpc.gov.tw/datasets/d7b568ab-3819-40c8-a6e7-a6b199443101)。
+
+下載資料頁的 CSV ZIP 後，在後端專案目錄執行：
+
+```powershell
+uv run --with pyproj python scripts/build_address_index.py "你的下載目錄/新北市門牌位置數值資料.zip"
+```
+
+這會建立本機的 `data/ntpc-addresses.sqlite3`，事故資料庫不需重匯。門牌索引只放在管理者的伺服器，可用同一指令從較新的來源建立。
 
 ## 1. 這個程式能做什麼
 
@@ -133,9 +154,11 @@ CWA_API_KEY="your token"
 
 ## 6. 放到 Android 手機
 
-要直接安裝：下載 [有路安 0.2.2 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.2/YouLuAn-0.2.2.apk)（Android 7 以上），安裝後向管理者取得完整位址，貼入 App 首次設定或「設定 → 伺服器位址」，再按「測試並儲存」。公開 APK 沒有預設位址、通行碼或 API key。
+要直接安裝：下載 [有路安 0.2.5 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.5/YouLuAn-0.2.5.apk)（Android 7 以上），安裝後向管理者取得完整位址，貼入 App 首次設定或「設定 → 伺服器位址」，再按「測試並儲存」。公開 APK 沒有預設位址、通行碼或 API key。
 
 使用管理者提供的 HTTPS 外出位址時，不必連相同 Wi-Fi；管理者電腦、後端及連線通道仍須保持運行。通道網址若更換，請重新向管理者取得，不要在公開 issue 張貼私人連線位址。
+
+使用 0.2.4 以上的版本時，若伺服器已提供更新，可從 App 的「設定 → 檢查更新」下載新版，再由 Android 確認安裝。失敗時可在「查看更新紀錄」讀取訊息。
 
 要在自己的電腦部署並打包，先確認電腦網頁正常。區網測試時，手機與電腦連同 Wi-Fi，填自己的區網位址。
 
@@ -146,6 +169,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1 -NoInstall
 ```
 
 APK 會在 dist/traffic-safety-debug.apk。要由腳本透過 USB 安裝，可拿掉 -NoInstall；手機須開啟 USB 偵錯並信任自己的電腦。背景守護還需要手機授予定位、通知等權限，浮動小球需要「顯示在其他應用程式上層」。
+
+管理者若要發布 App 內更新，請提高 `versionCode` 和版本名稱，沿用既有簽章，並在伺服器的專案目錄執行 `python scripts/stage_android_update.py <APK路徑> --build-tools <SDK的build-tools版本目錄>`。工具會先放置 APK，再發布清單到 `dist/android-updates`。App 從使用者已儲存的 HTTPS 位址讀取更新清單。
 
 瀏覽器版可以看地圖與操作資料，但沒有 Android 背景服務。電腦關機、睡眠或通道停止時，手機會連不到後端。不要直接把 PostgreSQL 連接埠開放給外網。
 
