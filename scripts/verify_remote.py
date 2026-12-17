@@ -27,10 +27,10 @@ def main():
         assert client.get(base + "/api/admin/stats").status_code == 404, "admin"
         for method in ["GET", "POST"]:
             assert client.request(method, base + "/api/reports").status_code == 404, "removed-reports"
-        preflight = client.options(base + "/api/routes", headers={"Origin": "http://localhost",
+        preflight = client.options(base + "/api/hotspots/route", headers={"Origin": "http://localhost",
             "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"})
         assert preflight.status_code == 204, "android-cors"
-        website = client.options(base + "/api/routes", headers={"Origin": origin,
+        website = client.options(base + "/api/hotspots/route", headers={"Origin": origin,
             "Access-Control-Request-Method": "POST"})
         assert website.status_code == 204, "website-cors"
         page = client.get(base + '/')

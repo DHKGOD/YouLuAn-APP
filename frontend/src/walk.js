@@ -1,15 +1,13 @@
 // 模擬行走：藍點沿目前路線移動，接近危險路口時「語音＋提示音＋紅框」提醒
 // （平板常沒有 GPS 與震動，所以用模擬位置與畫面、聲音提醒）
-import { App as CapApp } from '@capacitor/app'
 import { TextToSpeech } from '@capacitor-community/text-to-speech'
 import { isNative } from './api.js'
-import { guardianState, handoffWalk, takeBackWalk, walkAlert } from './guardian.js'
+import { controlSimulation, showSimulationInMaps, stopGuardian } from './guardian.js'
 import { alertPrefs, levelPasses } from './alerts.js'
 import { icon } from './icons.js'
 import { L, followPosition, walkerIcon } from './map-utils.js'
-import { $, LEVEL, el, esc, fmt, haptic, segmented } from './ui.js'
+import { $, LEVEL, el, esc, fmt, haptic, segmented, toastError } from './ui.js'
 
-const ALERT_M = 70 // 距離路口多少公尺開始提醒
 const WALK_MPS = 1.25 // 一般步行速度（公尺/秒）
 
 function cumulative(points) {
@@ -93,19 +91,29 @@ function sameJunction(a, b) {
 
 export function startWalk({
   map,
-  hotspots,
+  getHotspots,
   route: ROUTE,
   onOpenReport,
   onStop,
+  onProgress,
   speed: initialSpeed,
 }) {
-  const prefs = alertPrefs() // 設定頁「危險通知」
-  const BASE_MPS = { foot: WALK_MPS, bike: 4.5, car: 11 }[ROUTE.mode] || WALK_MPS // 依交通方式的實際速度
-  const ALERT_AT = ({ foot: ALERT_M, bike: 120, car: 250 }[ROUTE.mode] || ALERT_M) * prefs.distance // 越快越早提醒
+  let prefs = alertPrefs() // 設定頁「危險通知」
+  const BASE_MPS = { foot: WALK_MPS, bike: 4.5, car: 11, moto: 11 }[ROUTE.mode] || WALK_MPS // 依交通方式的實際速度
   if (!map || document.querySelector('.walk-panel')) return
   const cum = cumulative(ROUTE.points)
   const total = cum.at(-1)
+  let lineDistance = -1, lineTime = -Infinity, segment = 1
   if (!(total > 0)) throw new Error('起點和終點不能相同')
+  const native = isNative()
+  let target = 0
+  function control() {
+    if (!native) return
+    controlSimulation(BASE_MPS * speed, !playing).catch(error => {
+      toastError(error.message || '模擬控制失敗')
+      stop()
+    })
+  }
   let dist = 0
   let speed = [1, 4, 10, 30].includes(initialSpeed) ? initialSpeed : 4
   let playing = true
@@ -136,7 +144,10 @@ export function startWalk({
             'xmark'
           )}</button>
         </div>
-        <button type="button" class="walk-fold link-btn" data-w="fold" aria-expanded="true" aria-controls="walk-options">收起控制</button>
+        <div class="walk-actions">
+          ${native ? `<button type="button" class="link-btn" data-w="maps">${icon('route')} Google 地圖</button>` : ''}
+          <button type="button" class="walk-fold link-btn" data-w="fold" aria-expanded="true" aria-controls="walk-options">收起控制</button>
+        </div>
         <div id="walk-options">
           <div class="hbar-track" style="height:6px"><div class="walk-prog" style="height:100%;width:0;background:var(--blue);border-radius:3px"></div></div>
           <div class="seg-speed"></div>
@@ -160,12 +171,13 @@ export function startWalk({
       String(speed),
       (v) => {
         speed = +v
+        control()
       }
     )
   )
 
   // 第一次互動時解鎖音效（瀏覽器規定要使用者觸發）
-  if (prefs.sound) beep()
+  if (prefs.style !== 'none' && prefs.sound) beep()
 
   function setPlaybackButton(label, symbol) {
     const button = $('[data-w="toggle"]', panel)
@@ -176,22 +188,16 @@ export function startWalk({
   function pause() {
     if (!playing) return
     playing = false
+    control()
     setPlaybackButton('繼續模擬', 'play')
   }
 
   function showAlert(h) {
-    if (prefs.vibrate) haptic(300)
-    if (prefs.sound) beep()
-    const tip =
-      ROUTE.mode === 'car'
-        ? '請減速，注意轉彎車與機車'
-        : ROUTE.mode === 'bike'
-        ? '請減速，注意左右來車與開車門'
-        : '過馬路前左右看，別低頭看手機'
-    walkAlert(h, h.__ahead, tip) // App 版：同時跳出靈動島／系統通知（依設定，和背景守護一樣）
+    if (!native && prefs.vibrate) haptic(300)
+    if (!native && prefs.sound) beep()
     // 語音短一點：只說距離與風險等級（和背景守護一致），路名與事故數看畫面上的紅色卡片
     const m = Math.round(h.__ahead / 10) * 10
-    if (prefs.voice)
+    if (!native && prefs.voice)
       speak(`注意，前方${m}公尺，${{ high: '高風險', medium: '中風險' }[h.level] || '注意'}路口`)
     frame?.remove()
     frame = document.body.appendChild(el('<div class="alert-frame"></div>'))
@@ -226,10 +232,20 @@ export function startWalk({
     const dt = Math.min(0.1, (now - last) / 1000)
     last = now
     if (playing) {
-      dist = Math.min(total, dist + BASE_MPS * speed * dt)
+      // 原生定位是唯一進度來源。畫面只在已收到的兩筆里程之間平滑移動。
+      dist = native ? Math.min(target, dist + BASE_MPS * speed * dt * 1.2)
+                    : Math.min(total, dist + BASE_MPS * speed * dt)
       const pos = positionAt(ROUTE.points, cum, dist)
+      if (dist < lineDistance) segment = 1
+      if (dist < lineDistance || dist === total || (dist - lineDistance >= 1 && now - lineTime >= 100)) {
+        while (segment < cum.length - 1 && cum[segment] <= dist) segment++
+        onProgress?.(pos, segment)
+        lineDistance = dist
+        lineTime = now
+      }
       updatePosition(pos)
       $('.walk-prog', panel).style.width = `${(dist / total) * 100}%`
+      const hotspots = getHotspots()
       const ahead = hotspots
         .filter((h) => h.along_m >= dist - 10 && !alerted.has(h.id) && levelPasses(h.level, prefs))
         .sort((a, b) => a.along_m - b.along_m)[0]
@@ -238,7 +254,7 @@ export function startWalk({
         $('.walk-next', panel).textContent = `下一個危險路口：${ahead.name}（${fmt.dist(
           Math.max(0, gap)
         )}）`
-        if (gap <= ALERT_AT && !alerted.has(ahead.id)) {
+        if (gap <= prefs.distanceMeters && !alerted.has(ahead.id)) {
           alerted.add(ahead.id)
           if (levelPasses(ahead.level, prefs)) {
             for (const other of hotspots) {
@@ -252,7 +268,7 @@ export function startWalk({
       } else {
         $('.walk-next', panel).textContent = `沒有更多危險路口・剩 ${fmt.dist(total - dist)}`
       }
-      if (dist >= total) {
+      if (!native && dist >= total) {
         playing = false
         if (prefs.voice) speak(`已抵達目的地，${ROUTE.end.name}`)
         $('.walk-next', panel).textContent = `已抵達 ${ROUTE.end.name}`
@@ -266,11 +282,12 @@ export function startWalk({
   panel.addEventListener('click', (e) => {
     const w = e.target.closest('[data-w]')?.dataset.w
     if (w === 'toggle') {
-      if (dist >= total) {
+      if (!native && dist >= total) {
         dist = 0
         alerted.clear()
       }
-      playing = !playing || dist === 0
+      playing = !playing
+      control()
       last = performance.now()
       setPlaybackButton(playing ? '暫停模擬' : '繼續模擬', playing ? 'pause' : 'play')
     }
@@ -282,89 +299,51 @@ export function startWalk({
       button.textContent = options.hidden ? '展開控制' : '收起控制'
       updatePosition(marker.getLatLng())
     }
+    if (w === 'maps') showSimulationInMaps().catch(error => toastError(error.message))
     if (w === 'stop') stop()
     if (w === 'open') onOpenReport?.(e.target.closest('[data-w]').__h)
   })
 
-  /* 切到背景（按主畫面鍵、開 Google 地圖）：交給原生服務繼續模擬並跳通知 */
-  let handoff = null // { base: 交出時已走的距離 }
-  let handing = null // 交接中的 Promise（避免切換太快時順序錯亂）
-  const listeners = []
-  const pauseWebsite = () => {
-    if (isNative() || !document.hidden || !playing) return
-    pause()
-    $('.walk-next', panel).textContent = '模擬已暫停，回來後按播放繼續'
-    try { speechSynthesis.cancel() } catch {}
-  }
-  document.addEventListener('visibilitychange', pauseWebsite)
-  async function onBackground() {
-    if (!playing || dist >= total || handoff || guardianState.running) return // 已有實際守護在跑就不搶
-    const base = dist
-    const rest = [
-      positionAt(ROUTE.points, cum, base),
-      ...ROUTE.points.filter((_, i) => cum[i] > base),
-    ]
-    if (rest.length < 2) return
-    handoff = { base }
-    handing = handoffWalk({
-      points: rest,
-      speed: BASE_MPS * speed,
-      mode: ROUTE.mode,
-      hotspots: hotspots.filter((h) => h.along_m >= base - 10),
-      skip: [...alerted],
-    }).catch(() => {
-      handoff = null
-    })
-    await handing
-  }
-  async function onForeground() {
-    if (!handoff) return
-    await handing
-    const h = handoff
-    handoff = null
-    if (!h) return
-    let moved = null
-    try {
-      moved = await takeBackWalk()
-    } catch {
-      moved = 0
+  function sync(status) {
+    if (!native) return
+    if (!status.running || status.source !== 'mock-navigation') return stop(false)
+    if (!Number.isFinite(status.simDist)) return
+    const rate = Math.round(status.simSpeed / BASE_MPS)
+    if ([1, 4, 10, 30].includes(rate) && speed !== rate) {
+      speed = rate
+      panel.querySelectorAll('.segmented button').forEach((b, i) => {
+        b.classList.toggle('active', [1,4,10,30][i] === speed)
+      })
     }
-    dist = moved === null ? total : Math.min(total, h.base + moved)
-    hotspots.forEach((x) => {
-      if (x.along_m < dist) alerted.add(x.id)
-    }) // 背景已經提醒過
-    last = performance.now()
-    if (!panel.isConnected) return
-    updatePosition(positionAt(ROUTE.points, cum, dist))
-    if (dist >= total) {
-      $('.walk-next', panel).textContent = `已抵達 ${ROUTE.end.name}`
-      $('.walk-prog', panel).style.width = '100%'
-      playing = false
-      setPlaybackButton('重新模擬', 'refresh')
+    if (typeof status.mockPaused === 'boolean' && playing === status.mockPaused) {
+      playing = !status.mockPaused
+      setPlaybackButton(playing ? '暫停模擬' : '繼續模擬', playing ? 'pause' : 'play')
     }
-  }
-  function keepListener(listener) {
-    if (panel.isConnected) listeners.push(listener)
-    else return listener.remove()
-  }
-  if (isNative()) {
-    CapApp.addListener('pause', onBackground)
-      .then(keepListener)
-      .catch(() => {})
-    CapApp.addListener('resume', onForeground)
-      .then(keepListener)
-      .catch(() => {})
+    target = Math.min(total, status.simDist)
+    if (target - dist > BASE_MPS * speed * 1.5 || document.hidden) {
+      dist = target
+      if (!document.hidden) updatePosition(positionAt(ROUTE.points, cum, dist))
+    }
   }
 
-  function stop() {
-    if (!panel.isConnected) return
-    document.removeEventListener('visibilitychange', pauseWebsite)
-    listeners.forEach((l) => l.remove())
-    if (handoff) {
-      handoff = null
-      // 等原生服務交接完成後再停止，避免停止後才開啟背景模擬。
-      handing.then(() => takeBackWalk()).catch(() => {})
+  const pauseWebsite = () => {
+    if (!native && document.hidden) pause()
+  }
+  const updatePrefs = event => {
+    prefs = event.detail
+    if (prefs.style === 'none') {
+      frame?.remove()
+      $('.walk-alert', panel).style.display = 'none'
     }
+  }
+  window.addEventListener('alert-prefs', updatePrefs)
+  document.addEventListener('visibilitychange', pauseWebsite)
+
+  function stop(stopService = true) {
+    if (!panel.isConnected) return
+    window.removeEventListener('alert-prefs', updatePrefs)
+    document.removeEventListener('visibilitychange', pauseWebsite)
+    if (native && stopService) stopGuardian().catch(() => toastError('請從通知列停止模擬'))
     panel.remove()
     frame?.remove()
     map.removeLayer(marker)
@@ -379,7 +358,7 @@ export function startWalk({
   }
   return {
     stop,
-    pause,
+    sync,
     recenter: () => updatePosition(marker.getLatLng()),
   }
 }

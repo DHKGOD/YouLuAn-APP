@@ -51,9 +51,9 @@ def test_native_updates_are_retired_and_same_origin_browser_api_still_works(site
                     base_url='https://website.example') as client:
         assert client.get('/updates/stable.json').status_code == 410
         assert client.get('/updates/revisions/4/index.html').status_code == 404
-        response = client.post('/'+KEY+'/api/routes', json={}, headers={'Origin': 'https://website.example'})
+        response = client.post('/'+KEY+'/api/hotspots/route', json={}, headers={'Origin': 'https://website.example'})
         assert response.status_code == 200
         assert len(requests) == 1
-        assert client.post('/'+KEY+'/api/routes', json={}, headers={'Origin': 'https://other.example'}).status_code == 403
+        assert client.post('/'+KEY+'/api/hotspots/route', json={}, headers={'Origin': 'https://other.example'}).status_code == 403
         assert client.get('/'+KEY+'/api/reports').status_code == 404
         assert client.post('/'+KEY+'/api/reports', json={}).status_code == 404

@@ -186,32 +186,9 @@ def test_legacy_android_report_reading_does_not_query_user_reports(client):
     assert not any('user_report' in query.lower() for query in queries)
 
 
-def test_share_route_roundtrip(client):
-    body = {"name": "pytest 阿嬤買菜", "mode": "foot", "start_name": "家", "end_name": "市場",
-            "points": [FJU, XINZHUANG], "distance_m": 2174, "duration_s": 1753, "for_elder": True}
-    r = client.post("/api/routes", json=body)
-    assert r.status_code == 201
-    code = r.json()["code"]
-    assert len(code) == 6 and not set(code) & set("01OI")
-    got = client.get(f"/api/routes/{code.lower()}").json()  # 大小寫不拘
-    assert got["name"] == body["name"] and got["points"] == [list(FJU), list(XINZHUANG)]
-    assert client.get("/api/routes/ZZZZZZ").status_code == 404
-    assert client.post("/api/routes", json={**body, "points": [(0, 0), (1, 1)]}).status_code == 422
-    with db.conn() as c:
-        c.execute("DELETE FROM shared_route WHERE name LIKE 'pytest%%'")
-
-
-def test_share_code_guessing_is_throttled(client):
-    from backend.app.routers import routes
-
-    routes._fails.clear()
-    try:
-        for _ in range(routes.MAX_FAILS):
-            assert client.get("/api/routes/ZZZZZZ").status_code == 404
-        assert client.get("/api/routes/ZZZZZZ").status_code == 429  # 猜錯太多次被擋
-        assert client.get("/api/routes/abc").status_code == 429
-    finally:
-        routes._fails.clear()
+def test_family_sharing_removed(client):
+    assert client.post("/api/routes", json={}).status_code == 404
+    assert client.get("/api/routes/ABCDEF").status_code == 404
 
 
 def test_weather_now(client, monkeypatch):

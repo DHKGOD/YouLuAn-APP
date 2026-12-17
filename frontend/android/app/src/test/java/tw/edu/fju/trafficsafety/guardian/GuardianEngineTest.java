@@ -13,6 +13,25 @@ public class GuardianEngineTest {
     private static final double HLAT = 25.0400, HLON = 121.4500;
     private static final double M = 1.0 / 111_000; // 約 1 公尺的緯度
 
+    @Test public void backgroundClockAndPause() {
+        GuardianEngine.SimulationClock c = new GuardianEngine.SimulationClock();
+        c.change(1000, 1.25, false);
+        assertEquals(75, c.distance(61000), 0.001);
+        c.change(61000, 5, false);
+        c.change(71000, 5, true);
+        c.change(81000, 12.5, true);
+        assertEquals(125, c.distance(120000), 0.001);
+        c.change(120000, 12.5, false);
+        assertEquals(150, c.distance(122000), 0.001);
+    }
+
+    @Test public void driftAndSingleOutlier() {
+        assertFalse(GuardianEngine.acceptMovement(11, 5, 5, 0, 12));
+        assertFalse(GuardianEngine.acceptMovement(35, 8, 8, -1, 1));
+        assertTrue(GuardianEngine.acceptMovement(35, 8, 8, -1, 2));
+        assertTrue(GuardianEngine.acceptMovement(4, 6, 6, 1.4, 1));
+    }
+
     @Before
     public void setUp() {
         e = new GuardianEngine();
@@ -52,10 +71,11 @@ public class GuardianEngineTest {
     }
 
     @Test
-    public void carAlertsEarlierThanWalking() {
+    public void carUsesSameDistanceAsWalking() {
         long t = 0;
         assertNull(e.onLocation(HLAT - 400 * M, HLON, 15, t += 1000));
-        GuardianEngine.Alert a = e.onLocation(HLAT - 200 * M, HLON, 15, t += 1000);
+        assertNull(e.onLocation(HLAT - 200 * M, HLON, 15, t += 1000));
+        GuardianEngine.Alert a = e.onLocation(HLAT - 58 * M, HLON, 15, t += 1000);
         assertNotNull(a);
         assertEquals("car", a.mode);
     }
@@ -78,13 +98,19 @@ public class GuardianEngineTest {
     }
 
     @Test
-    public void elderModeAlertsEarlier() {
-        // 一般步行 60 m 才提醒；長輩模式 ×1.3 = 78 m，在 70 m 就會提醒
-        assertNull(e.onLocation(HLAT - 70 * M, HLON, 1.0, 1000));
-        GuardianEngine elder = new GuardianEngine();
-        elder.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1, "x", HLAT, HLON, "high", 25)));
-        elder.setRadiusScale(1.3);
-        assertNotNull(elder.onLocation(HLAT - 70 * M, HLON, 1.0, 1000));
+    public void distanceBoundariesAndLiveChanges() {
+        e.setAlertMeters(1);
+        assertNull(e.onLocation(HLAT - 11*M, HLON, 1, 1000));
+        assertNotNull(e.onLocation(HLAT - 9*M, HLON, 1, 2000));
+        setUp();
+        e.setAlertMeters(200);
+        assertNull(e.onLocation(HLAT - 101*M, HLON, 12, 3000));
+        assertNotNull(e.onLocation(HLAT - 99*M, HLON, 12, 4000));
+        setUp();
+        e.setAlertMeters(25);
+        assertNull(e.onLocation(HLAT - 38*M, HLON, 1, 5000));
+        e.setAlertMeters(37);
+        assertNotNull(e.onLocation(HLAT - 36*M, HLON, 1, 6000));
     }
 
     @Test
@@ -132,5 +158,35 @@ public class GuardianEngineTest {
         GuardianEngine.Hotspot high = new GuardianEngine.Hotspot(4, "甲路 / 丙路", HLAT + 8*M, HLON, "high", 6);
         e.setHotspots(Arrays.asList(low, high));
         assertEquals(4, e.onGps(HLAT - 30*M, HLON, 3, 1000, 6, 0, h -> true).hotspot.id);
+    }
+
+    private GuardianEngine.Alert fix(double before, long time) {
+        return e.onGps(HLAT - before*M, HLON, 2, time, 4, 0, h -> true);
+    }
+
+    @Test public void stageCountsAndExit() {
+        for (int n : new int[]{1,2,3}) {
+            e = new GuardianEngine();
+            e.setStages(n);
+            e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1,"甲 / 乙",HLAT,HLON,"high",5)));
+            int count = 0;
+            long time = 0;
+            for (double d : new double[]{59,50,34,24,14,3}) {
+                if (fix(d, time+=5000) != null) count++;
+            }
+            assertEquals(n,count);
+            assertNull(fix(-15,time+=5000));
+            assertTrue(fix(-19,time+=2000).passed);
+            assertNull(fix(-25,time+=4000));
+        }
+    }
+
+    @Test public void noPassForTurnBackOrDrift() {
+        e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1,"甲 / 乙",HLAT,HLON,"high",5)));
+        assertNotNull(fix(42,1000));
+        assertNull(fix(7,6000));
+        assertNull(fix(10,10000));
+        assertNull(fix(22,14000));
+        assertNull(fix(30,18000));
     }
 }

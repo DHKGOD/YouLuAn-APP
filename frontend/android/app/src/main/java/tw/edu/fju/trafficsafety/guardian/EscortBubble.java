@@ -24,7 +24,7 @@ import tw.edu.fju.trafficsafety.MainActivity;
 /**
  * 導航護航的浮動小圖示：守護模式執行中常駐在螢幕邊緣（例如開著 Google 地圖導航時），
  * 顯示離最近危險路口的距離；接近時變紅並跳動。可拖曳，放開後貼齊左右邊；點一下回到 App。
- * 需要「顯示在其他應用程式上層」權限（與靈動島相同）。
+ * 需要「顯示在其他應用程式上層」權限。
  */
 public class EscortBubble {
     static final int SIZE = 46; // dp；使用者回饋 64 太大
@@ -51,7 +51,7 @@ public class EscortBubble {
 
     public void show() {
         main.post(() -> {
-            if (view != null || !IslandOverlay.allowed(ctx)) return;
+            if (view != null || !android.provider.Settings.canDrawOverlays(ctx)) return;
             view = build();
             lp = new WindowManager.LayoutParams(dp(SIZE), dp(SIZE),
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -124,7 +124,7 @@ public class EscortBubble {
             int rightSpace = screenW - (lp.x + size) - gap - margin;
             boolean toRight = rightSpace >= leftSpace;
             int avail = Math.max(dp(140), toRight ? rightSpace : leftSpace);
-            LinearLayout p = IslandOverlay.pill(ctx, title, subtitle, levelColor, 0);
+            LinearLayout p = pill(title, subtitle, levelColor);
             int unspec = android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED);
             p.measure(unspec, unspec);
             if (p.getMeasuredWidth() > avail) { // 太長：縮短標題（風險等級），距離一定保留
@@ -191,6 +191,55 @@ public class EscortBubble {
     }
 
     private volatile boolean hiddenByApp;
+
+    private LinearLayout pill(String title, String subtitle, int levelColor) {
+        LinearLayout root = new LinearLayout(ctx);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setGravity(Gravity.CENTER_VERTICAL);
+        root.setPadding(dp(7), dp(6), dp(16), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.BLACK);
+        bg.setCornerRadius(dp(22));
+        root.setBackground(bg);
+        root.setElevation(dp(8));
+
+        // 左側：風險顏色的小圓點（含「!」）
+        TextView icon = new TextView(ctx);
+        icon.setText("!");
+        icon.setTextColor(Color.WHITE);
+        icon.setTypeface(Typeface.DEFAULT_BOLD);
+        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        icon.setGravity(Gravity.CENTER);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(levelColor);
+        icon.setBackground(dot);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        ilp.rightMargin = dp(9);
+        root.addView(icon, ilp);
+
+        TextView t = new TextView(ctx);
+        t.setText(title);
+        t.setTextColor(Color.WHITE);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        root.addView(t);
+
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = new TextView(ctx);
+            s.setText(subtitle);
+            s.setTextColor(levelColor == 0xFFF5B800 ? 0xFFFFD84A : levelColor == 0xFFFF9500 ? 0xFFFFB340 : 0xFFFF6B5F);
+            s.setTypeface(Typeface.DEFAULT_BOLD);
+            s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            s.setSingleLine(true);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            slp.leftMargin = dp(10);
+            root.addView(s, slp);
+        }
+        return root;
+    }
 
     public void remove() {
         main.post(() -> {

@@ -1,3 +1,5 @@
+import voiceClips from './data/voice-tw.json'
+import { startZone, advance } from './stages.js'
 // 模擬行走：藍點沿目前路線移動，接近危險路口時「語音＋提示音＋紅框」提醒
 // （平板常沒有 GPS 與震動，所以用模擬位置與畫面、聲音提醒）
 import { App as CapApp } from '@capacitor/app'
@@ -10,11 +12,11 @@ import { L, followPosition, simulationMarker } from './map-utils.js'
 import { $, toast, LEVEL, el, esc, fmt, haptic, segmented } from './ui.js'
 
 const TRANSPORT = [
-  { routeMode: 'foot', icon: 'walk', label: '步行', kmh: 4.5, alertMeters: 70, tip: '過馬路前左右看，別低頭看手機' },
-  { routeMode: 'bike', icon: 'bike', label: '腳踏車', kmh: 16, alertMeters: 120, tip: '請減速，注意左右來車與開車門' },
-  { routeMode: 'bike', icon: 'scooter', label: '機車', kmh: 36, alertMeters: 180, tip: '接近路口請減速，注意轉彎車' },
-  { routeMode: 'car', icon: 'car', label: '開車', kmh: 54, alertMeters: 250, tip: '請減速，注意轉彎車與機車' },
-  { routeMode: 'transit', icon: 'train', label: '高鐵', title: '高鐵／快線捷運', kmh: 250, alertMeters: 0 },
+  { routeMode: 'foot', icon: 'walk', label: '步行', kmh: 4.5, tip: '過馬路前左右看，別低頭看手機' },
+  { routeMode: 'bike', icon: 'bike', label: '腳踏車', kmh: 16, tip: '請減速，注意左右來車與開車門' },
+  { routeMode: 'bike', icon: 'scooter', label: '機車', kmh: 36, tip: '接近路口請減速，注意轉彎車' },
+  { routeMode: 'car', icon: 'car', label: '開車', kmh: 54, tip: '請減速，注意轉彎車與機車' },
+  { routeMode: 'transit', icon: 'train', label: '高鐵', title: '高鐵／快線捷運', kmh: 250 },
 ]
 
 function cumulative(points) {
@@ -51,6 +53,48 @@ export function prepareAlertSound() {
     /* 畫面提醒不依賴音效裝置。 */
   }
 }
+
+// 定位回呼沒有點擊手勢，改用點擊時已啟用的音效通道，語音和提示音共用。
+let announcement, generation = 0
+const decoded = new Map()
+export function stopVoice() {
+  generation++
+  announcement?.stop()
+  announcement = null
+}
+export async function playVoice(key, text, delay = 0) {
+  stopVoice()
+  const id = generation
+  try {
+    prepareAlertSound()
+    if (!audioCtx || !voiceClips[key]) throw Error()
+    if (audioCtx.state !== 'running') await audioCtx.resume()
+    if (!decoded.has(key)) {
+      const bytes = Uint8Array.from(atob(voiceClips[key]), ch => ch.charCodeAt(0))
+      decoded.set(key, await audioCtx.decodeAudioData(bytes.buffer))
+    }
+    if (id !== generation || document.hidden) return
+    const source = audioCtx.createBufferSource()
+    source.buffer = decoded.get(key)
+    source.connect(audioCtx.destination)
+    announcement = source
+    source.start(audioCtx.currentTime + delay)
+  } catch {
+    if (id === generation && !document.hidden) speak(text)
+  }
+}
+export function sayDistance(range, sound) {
+  const m = Math.min(100, Math.max(5, Math.round(range / 5) * 5))
+  playVoice(range < 5 ? 'near' : m, range < 5 ? '注意，接近危險路口' : `前方${m}公尺，危險路口`, sound ? .4 : 0)
+}
+window.addEventListener('alert-prefs', ({detail}) => {
+  if (!detail.voice || detail.style === 'none') stopVoice()
+  else prepareAlertSound()
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopVoice()
+  else audioCtx?.resume().catch(() => {})
+})
 
 export { beep as playAlertSound }
 function beep() {
@@ -113,18 +157,31 @@ export function sameJunction(a, b) {
   return distance <= 35
 }
 
+export function showRiskBubble(road, meters, open) {
+  document.querySelector('.risk-bubble')?.remove()
+  const button = document.createElement('button')
+  button.className = 'risk-bubble'
+  button.textContent = '⚠ ' + meters + 'm'
+  button.setAttribute('aria-label', road.name + '，距離 ' + meters + ' 公尺')
+  button.onclick = () => { button.remove(); open?.(road) }
+  document.body.appendChild(button)
+  setTimeout(() => button.remove(), 6000)
+}
+
 export function startWalk({
   map,
   hotspots,
   route: ROUTE,
   onOpenReport,
   onStop,
+  onProgress,
   speed: initialSpeed,
 }) {
-  const prefs = alertPrefs() // 設定頁「危險通知」
+  let prefs = alertPrefs() // 設定頁「危險通知」
   if (!map || document.querySelector('.walk-panel')) return
   const cum = cumulative(ROUTE.points)
   const total = cum.at(-1)
+  let lineDistance = -1, lineTime = -Infinity, segment = 1
   if (!(total > 0)) throw new Error('起點和終點不能相同')
   let transportIndex = Math.max(0, TRANSPORT.findIndex((mode) => mode.routeMode === ROUTE.mode))
   let transport = TRANSPORT[transportIndex]
@@ -133,6 +190,7 @@ export function startWalk({
   let playing = true
   let last = performance.now()
   const alerted = new Set()
+  let zone, lastWarning = -Infinity
   let frame = null
   let alertTimer = null
   const orderedHotspots = hotspots.filter((road) => Number.isFinite(road.along_m))
@@ -198,6 +256,8 @@ export function startWalk({
     $('.walk-mode-icon', panel).innerHTML = icon(transport.icon)
     if (transport.routeMode === 'transit') {
       clearAlert()
+      zone = null
+      stopVoice()
       window.speechSynthesis?.cancel()
     }
     renderTransport()
@@ -222,7 +282,7 @@ export function startWalk({
   )
 
   // 第一次互動時解鎖音效（瀏覽器規定要使用者觸發）
-  if (prefs.sound) prepareAlertSound()
+  if (prefs.sound || prefs.voice) prepareAlertSound()
 
   function setPlaybackButton(label, symbol) {
     const button = $('[data-w="toggle"]', panel)
@@ -245,12 +305,12 @@ export function startWalk({
 
   function showAlert(h, meters) {
     if (isNative() && prefs.vibrate) haptic(300)
-    if (prefs.sound) beep()
+    if (prefs.style !== 'none' && prefs.sound) beep()
     walkAlert(h, meters, transport.tip)
     // 語音短一點：只說距離與風險等級（和背景守護一致），路名與事故數看畫面上的紅色卡片
-    const m = Math.round(meters / 10) * 10
-    if (prefs.voice)
-      speak(`注意，前方${m}公尺，${{ high: '高風險', medium: '中風險' }[h.level] || '注意'}路口`)
+    const m = Math.max(5, Math.round(meters / 5) * 5)
+    if (prefs.voice) sayDistance(meters, prefs.sound)
+    if (prefs.style === 'bubble') return showRiskBubble(h, m, onOpenReport)
     frame?.remove()
     frame = document.body.appendChild(el('<div class="alert-frame"></div>'))
     const box = $('.walk-alert', panel)
@@ -283,6 +343,13 @@ export function startWalk({
       const previousDist = dist
       dist = Math.min(total, dist + (transport.kmh / 3.6) * speed * dt)
       const pos = positionAt(ROUTE.points, cum, dist)
+      if (dist < lineDistance) segment = 1
+      if (dist < lineDistance || dist === total || (dist - lineDistance >= 1 && now - lineTime >= 100)) {
+        while (segment < cum.length - 1 && cum[segment] <= dist) segment++
+        onProgress?.(pos, segment)
+        lineDistance = dist
+        lineTime = now
+      }
       updatePosition(pos)
       $('.walk-prog', panel).style.width = `${(dist / total) * 100}%`
       const ahead = orderedHotspots.find((road) => road.along_m >= dist - 10)
@@ -294,14 +361,30 @@ export function startWalk({
           : `沒有更多危險路口・剩 ${fmt.dist(total - dist)}`
         // 加速時也比對這一格移動經過的路口，避免跨過才檢查。
         const danger = orderedHotspots.find((road) => road.along_m >= previousDist - 10
-          && road.along_m <= dist + transport.alertMeters * prefs.distance
+          && road.along_m <= dist + prefs.distanceMeters
           && !alerted.has(road.id) && levelPasses(road.level, prefs))
-        if (danger) {
+        const now = performance.now()
+        if (zone && !levelPasses(zone.road.level, prefs)) zone = null
+        if (danger && now - lastWarning >= 3000) {
           for (const other of orderedHotspots) {
             if (sameJunction(danger, other))
               alerted.add(other.id)
           }
-          showAlert(danger, Math.max(0, danger.along_m - dist))
+          const range = Math.max(0, danger.along_m - dist)
+          zone = startZone(danger, range, now, prefs)
+          lastWarning = now
+          showAlert(danger, range)
+        } else if (zone) {
+          const ahead = zone.road.along_m - dist
+          const step = advance(zone, {range: Math.abs(ahead), ahead, accuracy: 0,
+            speed: transport.kmh / 3.6 * speed, now, sample: now, approaching: ahead > 0}, prefs)
+          if (step === 'warn') {
+            lastWarning = now
+            showAlert(zone.road, ahead)
+          } else if (step === 'pass' || step === 'reset') {
+            if (step === 'pass' && prefs.voice && !danger && total - dist > 10) playVoice('pass', '通過')
+            zone = null
+          }
         }
       }
       if (dist >= total) {
@@ -323,6 +406,8 @@ export function startWalk({
       if (dist >= total) {
         dist = 0
         alerted.clear()
+        zone = null
+        lastWarning = -Infinity
         playing = true
       } else {
         playing = !playing
@@ -352,6 +437,14 @@ export function startWalk({
     $('.walk-next', panel).textContent = '模擬已暫停，回來後按播放繼續'
     try { speechSynthesis.cancel() } catch {}
   }
+  const updatePrefs = event => {
+    prefs = event.detail
+    if (prefs.style === 'none') {
+      frame?.remove()
+      $('.walk-alert', panel).style.display = 'none'
+    }
+  }
+  window.addEventListener('alert-prefs', updatePrefs)
   document.addEventListener('visibilitychange', pauseWebsite)
   async function onBackground() {
     if (!playing || dist >= total || handoff || guardianState.running) return // 已有實際守護在跑就不搶
@@ -413,7 +506,9 @@ export function startWalk({
   }
 
   function stop() {
+    stopVoice()
     if (!panel.isConnected) return
+    window.removeEventListener('alert-prefs', updatePrefs)
     document.removeEventListener('visibilitychange', pauseWebsite)
     listeners.forEach((l) => l.remove())
     if (handoff) {

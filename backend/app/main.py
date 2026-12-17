@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .db import db
-from .routers import ai, geo, hotspots, routes, system, weather
+from .routers import ai, geo, hotspots, system, weather
 
 
 @asynccontextmanager
@@ -29,7 +29,6 @@ app.include_router(system.router)
 app.include_router(hotspots.router)
 app.include_router(ai.router)
 app.include_router(geo.router)
-app.include_router(routes.router)
 app.include_router(weather.router)
 
 # 未註冊的 API 直接回 404，避免落到前端靜態檔服務。

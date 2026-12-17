@@ -3,10 +3,9 @@ import { version } from '../../package.json'
 import { api, getServer, isNative, isWebsite, normalize, setServer, websiteApiPath } from '../api.js'
 import { icon } from '../icons.js'
 import { openEmergency } from './emergency.js'
-import { DEMO, emit, setRoute, state } from '../store.js'
+import { emit, state } from '../store.js'
 import {
   $,
-  DISCLAIMER,
   actionSheet,
   esc,
   fmt,
@@ -30,7 +29,6 @@ import {
   testGuardianAlert,
 } from '../guardian.js'
 import {
-  ALERT_DISTANCES,
   ALERT_LEVELS,
   ALERT_STYLES,
   alertPrefs,
@@ -65,7 +63,7 @@ export async function testServer(url) {
   return h
 }
 
-export function settingsView({ openAdmin, openFamily, devWalk }) {
+export function settingsView({ openAdmin, devWalk }) {
   const p = makePage({ title: '設定' })
   const web = isWebsite()
   p.body.innerHTML = `
@@ -89,12 +87,6 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
 
     <div class="section">
       <div class="list">
-        <button class="cell tappable" data-family style="--sep-inset:58px">
-          <span class="cell-icon" style="background:var(--teal)">${icon('family')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">家人模式</span>
-          <span class="cell-sub" style="display:block">替長輩設定常走路線、長輩模式</span></span>
-          <span class="chev">${icon('chevronRight')}</span>
-        </button>
         <button class="cell tappable" data-emergency style="--sep-inset:58px">
           <span class="cell-icon" style="background:#a72525">${icon('plus')}</span>
           <span class="cell-main"><span class="cell-title" style="display:block">緊急救援</span>
@@ -117,12 +109,19 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
           <span class="cell-main"><span class="cell-title">提醒等級</span></span>
           <span class="cell-value pv-level"></span><span class="chev">${icon('chevronRight')}</span>
         </button>
-        <button class="cell tappable" data-pref="distance" style="--sep-inset:58px">
+        <div class="cell distance-cell" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--teal)">${icon('route')}</span>
-          <span class="cell-main"><span class="cell-title">提醒時機</span></span>
-          <span class="cell-value pv-distance"></span><span class="chev">${icon(
-            'chevronRight'
-          )}</span>
+          <div class="cell-main">
+            <div class="distance-caption"><label for="alert-distance">提前提醒距離</label>
+              <output for="alert-distance" class="pv-distance"></output></div>
+            <input type="range" id="alert-distance" min="10" max="100" step="10">
+            <div class="distance-limits" aria-hidden="true"><span>10 公尺</span><span>100 公尺</span></div>
+          </div>
+        </div>
+        <button class="cell tappable" data-pref="stages" style="--sep-inset:58px">
+          <span class="cell-icon" style="background:var(--teal)">${icon('clock')}</span>
+          <span class="cell-main"><span class="cell-title">分段提醒</span></span>
+          <span class="cell-value pv-stages"></span><span class="chev">${icon('chevronRight')}</span>
         </button>
         <label class="cell" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--blue)">${icon('speaker')}</span>
@@ -154,15 +153,13 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
         </button>
         <button class="cell tappable" data-overlay style="--sep-inset:58px">
           <span class="cell-icon" style="background:#000">${icon('sparkles')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">靈動島與護航小圖示權限</span></span>
+          <span class="cell-main"><span class="cell-title" style="display:block">護航小球權限</span></span>
           <span class="cell-value ov-state">—</span><span class="chev">${icon(
             'chevronRight'
           )}</span>
         </button>
       </div>
-      <div class="section-footer">在地圖右側按 ${icon(
-        'shield'
-      )} 開啟。「靈動島」在螢幕最上方跳出黑色膠囊提醒，不受手機通知彈出設定影響（三星預設的「簡要」通知不會彈出橫幅）；開著 Google 地圖導航時，畫面邊緣會有護航小圖示顯示最近危險路口的距離。「自動判斷」依速度調整提醒距離，搭公車或捷運時可選「不提醒」。</div>
+
     </div>
 
     <div class="section">
@@ -170,14 +167,14 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
       <div class="list">
         <button class="cell tappable" data-dev="walk" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--blue)">${icon('walk')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">模擬行走（App 內）</span>
+          <span class="cell-main"><span class="cell-title" style="display:block">模擬導航（App 內）</span>
           <span class="cell-sub" style="display:block">沿目前路線走，接近路口跳提醒；按主畫面鍵會轉到背景繼續</span></span>
           <span class="chev">${icon('chevronRight')}</span>
         </button>
         <button class="cell tappable" data-dev="bg" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--indigo)">${icon('shield')}</span>
           <span class="cell-main"><span class="cell-title" style="display:block">背景守護模擬</span>
-          <span class="cell-sub" style="display:block">原生服務沿路線模擬；切到其他 App 看靈動島與小圖示</span></span>
+          <span class="cell-sub" style="display:block">原生服務沿路線模擬；切到其他 App 看護航小球</span></span>
           <span class="chev">${icon('chevronRight')}</span>
         </button>
         <button class="cell tappable" data-dev="nav" style="--sep-inset:58px">
@@ -224,13 +221,8 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
       <div class="app-icon-hero">
         <div class="app-icon">${icon('brand')}</div>
         <div class="t-headline">有路安</div>
+        ${websiteApiPath() && /Android/i.test(navigator.userAgent) ? `<a class="btn btn-gray btn-block" style="margin:14px 0" download="YouLuAn-${version}.apk" href="${websiteApiPath()}/android-update/YouLuAn-${version}.apk">下載 Android ${version} APK</a>` : ''}
         <div class="t-footnote c-2">版本 ${version}（${isNative() ? 'Android App' : '網頁版'}）</div>
-      </div>
-      <div class="card t-footnote c-2" style="margin-top:12px;line-height:1.6">
-        ${icon('info')} ${DISCLAIMER}。<br>
-        資料來源：內政部警政署「即時交通事故資料(A2類)」115 年（政府資料開放平臺）。<br>
-        地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者；地名搜尋：Photon；新北市門牌：<a href="https://data.ntpc.gov.tw/dataset/168887" target="_blank" rel="noopener">新北市政府民政局</a>。路線：OSRM。天氣：中央氣象署開放資料。<br>
-        輔仁大學 資料庫課程專題。
       </div>
     </div>`
 
@@ -287,13 +279,12 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
   }
   if (web) {
     $('[data-gmode]', p.el)?.closest('.section')?.remove()
-    $('[data-pref="style"]', p.el)?.remove()
     $('[data-sw="vibrate"]', p.el)?.closest('label')?.remove()
     $('[data-gtest]', p.el)?.remove()
     p.el.querySelectorAll('[data-dev]:not([data-dev="walk"])').forEach(button => button.remove())
     $('[data-admin]', p.el)?.remove()
     const walk = $('[data-dev="walk"]', p.el)
-    $('.cell-title', walk).textContent = '模擬行走（網頁前景）'
+    $('.cell-title', walk).textContent = '模擬導航（網頁前景）'
     $('.cell-sub', walk).textContent = '離開網頁或鎖屏時暫停'
   }
   if (websiteApiPath()) {
@@ -334,8 +325,18 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
   }) // 從系統設定頁回來時更新
 
   /* 危險通知 */
-  const PREF_OPTS = { style: ALERT_STYLES, level: ALERT_LEVELS, distance: ALERT_DISTANCES }
-  const PREF_TITLE = { style: '提醒方式', level: '提醒等級', distance: '提醒時機' }
+  const PREF_OPTS = { style: ALERT_STYLES, level: ALERT_LEVELS,
+    stages: [1, 2, 3].map(value => ({ value, label: value + ' 段' })),
+  }
+  const PREF_TITLE = { style: '提醒方式', level: '提醒等級', stages: '分段提醒' }
+  const distance = $('#alert-distance', p.el)
+  function showDistance() {
+    const label = distance.value + ' 公尺'
+    $('.pv-distance', p.el).textContent = label
+    distance.setAttribute('aria-valuetext', label)
+  }
+  distance.addEventListener('input', showDistance)
+  distance.addEventListener('change', () => setAlertPrefs({ distanceMeters: distance.valueAsNumber }))
   function renderPrefs() {
     const pr = alertPrefs()
     for (const k of Object.keys(PREF_OPTS)) {
@@ -343,23 +344,20 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
       if (label) label.textContent = PREF_OPTS[k].find((o) => o.value === pr[k])?.label.replace('（推薦）', '') || ''
     }
     for (const sw of p.el.querySelectorAll('[data-sw]')) sw.checked = !!pr[sw.dataset.sw]
-    const style = ALERT_STYLES.find((o) => o.value === pr.style)
-    const quiet = !pr.voice && !pr.sound && (web || !pr.vibrate) ? '目前為完全靜音：只有畫面提醒。' : ''
-    $(
-      '.pv-hint',
-      p.el
-    ).textContent = web
-      ? `${quiet}設定適用於網頁前景的定位提醒和模擬行走。`
-      : `${style.hint}。${quiet}設定會套用到模擬行走、背景守護與導航護航。`
+    distance.value = pr.distanceMeters
+    showDistance()
+    for (const input of p.el.querySelectorAll('[data-sw], [data-gtest]')) input.disabled = pr.style === 'none'
+    $('.pv-hint', p.el).textContent = pr.style === 'none' ? '已關閉危險路口提醒，定位與導航照常運作。' : ''
   }
   async function pickPref(k) {
     const pr = alertPrefs()
     const v = await actionSheet({
       title: PREF_TITLE[k],
+      message: k === 'stages' ? '接近路口時最多提醒幾次。車速快或路口密集時會減少播報。' : '',
       value: pr[k],
       options: PREF_OPTS[k].map((o) => ({
         value: o.value,
-        label: o.hint && k === 'distance' ? `${o.label}（${o.hint}）` : o.label,
+        label: o.label,
       })),
     })
     if (v !== undefined && v !== pr[k]) {
@@ -394,19 +392,18 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
   }
   renderPerms()
   async function dev(kind) {
-    // 探索模式沒有路線：模擬需要路線，先切回 Demo 路線
-    if (!state.route && kind !== 'stop') setRoute(DEMO)
-    const r = state.route || DEMO
+    if (!state.route && kind !== 'stop') return toast('請先在地圖規劃路線')
+    const r = state.route
     // 開發測試用：比實際快約 3 倍，幾十秒內就會經過第一個危險路口
     const sim = {
-      simulate: r.points,
-      simSpeed: r.mode === 'car' ? 28 : r.mode === 'bike' ? 15 : 12,
-      mode: r.mode,
+      simulate: r?.points,
+      simSpeed: r?.mode === 'car' ? 28 : r?.mode === 'bike' ? 15 : 12,
+      mode: r?.mode,
     }
     try {
       if (kind === 'walk') {
         const v = await actionSheet({
-          title: '模擬行走速度',
+          title: '模擬導航速度',
           message: `路線：${r.start.name} → ${r.end.name}`,
           value: '10',
           options: [
@@ -452,7 +449,7 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
       if (!(await overlayAllowed()))
         setTimeout(
           () =>
-            toast('懸浮視窗權限未開啟：只會有系統通知，看不到靈動島與小圖示', {
+            toast('懸浮視窗權限未開啟：只會有系統通知，看不到護航小球', {
               icon: 'sparkles',
               color: '#000',
               ms: 5000,
@@ -471,13 +468,12 @@ export function settingsView({ openAdmin, openFamily, devWalk }) {
     if (d) return dev(d)
     if (e.target.closest('[data-test]')) test(true)
     if (e.target.closest('[data-admin]')) openAdmin()
-    if (e.target.closest('[data-family]')) openFamily()
     if (e.target.closest('[data-emergency]')) openEmergency()
     if (e.target.closest('[data-gmode]')) pickMode()
     if (e.target.closest('[data-overlay]'))
       requestOverlay()
         .then((r) => {
-          if (r?.allowed) toast('靈動島提醒已開啟', { icon: 'sparkles', color: '#000' })
+          if (r?.allowed) toast('小球提醒已開啟', { icon: 'sparkles', color: '#000' })
           else
             toast('請在接下來的頁面開啟「有路安」的權限，再回到 App', {
               icon: 'sparkles',

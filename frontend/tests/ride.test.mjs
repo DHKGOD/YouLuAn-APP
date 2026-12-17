@@ -123,3 +123,25 @@ test('在路線以外原地站著，GPS 小幅漂移也不會重規劃', async (
   for (let sec = 0; sec < 9; sec++) await d.fix(sec * 1000, 25.001 + (sec % 3) * 0.00002)
   assert.equal(d.sent.length, 0)
 })
+
+import { createJourney } from '../src/ride.js'
+
+test('只裁掉已走路段，後退不回填，低精度不結束，抵達只通知一次', () => {
+  const step = createJourney(original)
+  const fix = (m, t, accuracy=5) => step([25,121.02-m/100900],accuracy,t)
+  assert.equal(fix(80,0).progress.index,1)
+  assert.ok(fix(45,1000).progress.remaining < 46)
+  assert.equal(fix(52,2000).progress,undefined)
+  assert.ok(!fix(10,3000,35).arrived)
+  assert.ok(!fix(12,4000).arrived)
+  assert.ok(fix(5,5000).arrived)
+  assert.ok(!fix(3,6000).arrived)
+  assert.equal(original.points.length,2)
+})
+
+test('環狀路線經過終點旁不誤判', () => {
+  const step = createJourney({mode:'foot',points:[[25,121],[25.01,121],[25,121.0001]]})
+  step([25,121],4,1000)
+  assert.ok(!step([25,121.0001],4,2000).arrived)
+  assert.ok(!step([25,121.0001],4,3000).arrived)
+})

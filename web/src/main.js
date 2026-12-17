@@ -20,11 +20,8 @@ import { startWalk } from './walk.js'
 import { initGuardian } from './guardian.js'
 import { initWeather } from './weather.js'
 import { syncAlertPrefs } from './alerts.js'
-import { applyElderMode } from './family.js'
-import { familyView } from './views/family.js'
 
 applyTheme(savedTheme())
-applyElderMode()
 // Android WebView 的毛玻璃不一定有效，App 內改用實色材質（見 views.css html.no-blur）
 if (isNative() || !CSS.supports('backdrop-filter', 'blur(2px)'))
   document.documentElement.classList.add('no-blur')
@@ -82,18 +79,7 @@ stacks.rank.setRoot(rankingView({ openReport }))
 stacks.settings.setRoot(
   settingsView({
     openAdmin: () => stacks.settings.push(adminView()),
-    openFamily: () =>
-      stacks.settings.push(
-        familyView({
-          goMap: () => {
-            while (stacks.settings.pop()) {
-              /* 回到設定首頁 */
-            }
-            switchTab('map')
-          },
-        })
-      ),
-    // 開發者選項：切到地圖並以指定倍速開始模擬行走（等地圖與路口載入）
+    // 開發者選項：切到地圖並以指定倍速開始模擬導航（等地圖與路口載入）
     devWalk: (speed) => {
       switchTab('map')
       const startedAt = Date.now()
@@ -157,7 +143,7 @@ function onboarding() {
         )}<div><div class="t-headline">路線上的危險路口</div><div class="t-subhead c-2">晴天、雨天、不同時段，各有不同的危險路口</div></div></div>
         <div class="feature">${icon(
           'walk'
-        )}<div><div class="t-headline">接近時語音提醒</div><div class="t-subhead c-2">語音＋提示音＋紅框，平板沒有 GPS 也能模擬行走</div></div></div>
+        )}<div><div class="t-headline">接近時語音提醒</div><div class="t-subhead c-2">語音＋提示音＋紅框，平板沒有 GPS 也能模擬導航</div></div></div>
         <div class="list" style="text-align:left;margin-top:26px">
           <div class="cell"><span style="color:var(--blue)">${icon(
             'server'

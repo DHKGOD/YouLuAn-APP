@@ -68,7 +68,7 @@ export function toast(
       onClick()
       close()
     })
-  toastWrap.appendChild(t)
+  toastWrap.replaceChildren(t)
   const close = () => {
     t.classList.add('out')
     setTimeout(() => t.remove(), 300)

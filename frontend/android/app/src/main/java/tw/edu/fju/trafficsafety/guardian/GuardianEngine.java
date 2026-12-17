@@ -41,6 +41,7 @@ public class GuardianEngine {
         public final Hotspot hotspot;
         public final double distance;
         public final String mode;
+        public boolean passed;
 
         Alert(Hotspot hotspot, double distance, String mode) {
             this.hotspot = hotspot;
@@ -61,7 +62,54 @@ public class GuardianEngine {
     private double alertLat, alertLon;
     private long lastGpsAlert = -1;
     private String userMode = "auto"; // auto / foot / bike / car / transit
-    private double radiusScale = 1.0; // 長輩模式 1.3：提早提醒
+    private int alertMeters = 60;
+    private int stages = 1;
+    private Hotspot current;
+    private double minRange, startX, startY;
+    private int nextStage, exitSamples;
+    private long lastSample;
+
+    public synchronized void setStages(int count) {
+        stages = count >= 1 && count <= 3 ? count : 1;
+    }
+
+    private int stageAt(double distance) {
+        if (stages == 3 && distance <= Math.round(alertMeters * .25 / 5) * 5) return 3;
+        if (stages > 1 && distance <= Math.round(alertMeters * (stages == 2 ? .42 : .58) / 5) * 5) return 2;
+        return 1;
+    }
+
+    // 先到達路口附近，沿原接近方向越過路口，再用兩筆定位確認已離開。
+    private Alert followUp(double lat, double lon, double accuracy, double speed, long now,
+                           java.util.function.Predicate<Hotspot> allowed) {
+        if (current == null || now <= lastSample) return null;
+        long gap = now - lastSample;
+        lastSample = now;
+        double x = (current.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
+        double y = (current.lat - lat) * 111320;
+        double range = Math.hypot(x, y);
+        if (range > alertMeters + 60 || !allowed.test(current) || gap > 15000) {
+            current = null;
+            return null;
+        }
+        if (accuracy > 20) { exitSamples = 0; return null; }
+        minRange = Math.min(minRange, range);
+        boolean behind = x * startX + y * startY < -Math.max(10, accuracy);
+        boolean away = range - minRange >= Math.max(10, accuracy * 1.3);
+        exitSamples = minRange <= 18 && behind && away ? exitSamples + 1 : 0;
+        if (now - lastGpsAlert < 3500) return null;
+        if (exitSamples >= 2) {
+            Alert pass = new Alert(current, range, effectiveMode(speed));
+            pass.passed = true;
+            current = null;
+            return pass;
+        }
+        int stage = stageAt(range);
+        if (stage < nextStage || behind || range > minRange + 1 || range < Math.max(6, speed * 1.6)
+                || range < accuracy || x * dx + y * dy <= 0) return null;
+        nextStage = stage + 1;
+        return new Alert(current, range, effectiveMode(speed));
+    }
 
     public synchronized void setHotspots(List<Hotspot> list) {
         hotspots.clear();
@@ -81,8 +129,8 @@ public class GuardianEngine {
         return userMode;
     }
 
-    public synchronized void setRadiusScale(double scale) {
-        radiusScale = scale > 0 ? scale : 1.0;
+    public synchronized void setAlertMeters(int meters) {
+        alertMeters = Math.max(10, Math.min(100, meters));
     }
 
     /** 依使用者設定與速度（m/s，未知時 <0）決定實際交通方式。 */
@@ -94,14 +142,6 @@ public class GuardianEngine {
         return "car";
     }
 
-    public static double alertRadius(String mode) {
-        switch (mode) {
-            case "car": return 220;
-            case "bike": return 120;
-            default: return 60;
-        }
-    }
-
     /** 每次定位呼叫一次；回傳要提醒的路口（沒有則回傳 null）。 */
     public synchronized Alert onLocation(double lat, double lon, double speed, long now) {
         return check(lat, lon, speed, now, h -> true);
@@ -109,9 +149,36 @@ public class GuardianEngine {
 
     public synchronized void resetDirection() {
         originTime = -1;
+        current = null;
     }
 
     // 步行時累積幾公尺再估方向，低精度座標不拿來判斷隔壁街。
+    // Android 的單調時鐘在畫面休眠時仍會累計，切換倍速只影響接下來的路程。
+    static class SimulationClock {
+        long anchor;
+        double metres, speed;
+        boolean paused;
+
+        double distance(long now) {
+            return metres + (paused ? 0 : Math.max(0, now - anchor) * speed / 1000.0);
+        }
+
+        void change(long now, double nextSpeed, boolean pause) {
+            metres = distance(now);
+            anchor = now;
+            speed = nextSpeed;
+            paused = pause;
+        }
+    }
+
+    static boolean acceptMovement(double metres, double oldAccuracy, double accuracy,
+                                  double speed, int confirmations) {
+        if (metres < movementThreshold(oldAccuracy, accuracy, speed)) return false;
+        if (speed >= 1.2 && accuracy <= 12) return true;
+        if (speed >= 0 && speed < 0.5 && metres < Math.max(18, oldAccuracy + accuracy)) return false;
+        return confirmations >= 2;
+    }
+
     static double movementThreshold(double oldAccuracy, double accuracy, double speed) {
         return speed >= 1.2 && accuracy <= 12 ? 3 : Math.max(5, Math.min(55, (oldAccuracy + accuracy) * 0.8));
     }
@@ -141,8 +208,13 @@ public class GuardianEngine {
             dy = Math.cos(Math.toRadians(bearing));
         }
         // 只擋短時間連跳與原地漂移，不要求走過整條街才提醒下一個路口。
-        if (lastGpsAlert >= 0 && (now - lastGpsAlert < 2500 ||
-                distance(lat, lon, alertLat, alertLon) < Math.max(8, Math.min(20, accuracy * 1.5)))) return null;
+        boolean blocked = lastGpsAlert >= 0 && (now - lastGpsAlert < 3000 ||
+                distance(lat, lon, alertLat, alertLon) < Math.max(8, Math.min(20, accuracy * 1.5)));
+        if (blocked) {
+            if (current != null && accuracy <= 20)
+                minRange = Math.min(minRange, distance(lat, lon, current.lat, current.lon));
+            return null;
+        }
         Alert alert = check(lat, lon, speed, now, h -> {
             if (!allowed.test(h)) return false;
             double east = (h.lon - lon) * scale, north = (h.lat - lat) * 111320;
@@ -151,6 +223,18 @@ public class GuardianEngine {
             double lateral = Math.abs(east * dy - north * dx);
             return ahead > 0 && lateral <= Math.min(24, 13 + accuracy * 0.5 + ahead * 0.04);
         });
+        if (alert == null) {
+            alert = followUp(lat, lon, accuracy, speed, now, allowed);
+            if (alert == null || alert.passed) return alert;
+        } else {
+            current = alert.hotspot;
+            minRange = alert.distance;
+            startX = (current.lon - lon) * scale / Math.max(1, minRange);
+            startY = (current.lat - lat) * 111320 / Math.max(1, minRange);
+            nextStage = stageAt(minRange) + 1;
+            lastSample = now;
+            exitSamples = 0;
+        }
         if (alert != null) {
             lastGpsAlert = now;
             alertLat = lat;
@@ -168,7 +252,7 @@ public class GuardianEngine {
         });
         String mode = effectiveMode(speed);
         if ("transit".equals(mode)) return null;
-        double radius = alertRadius(mode) * radiusScale;
+        double radius = alertMeters;
         Alert best = null;
         for (Hotspot hotspot : hotspots) {
             double distanceM = distance(lat, lon, hotspot.lat, hotspot.lon);

@@ -5,7 +5,7 @@ export function distanceToRoute(point, points) {
 
 export function routeProgress([lat, lon], points) {
   const scale = 111320 * Math.cos(lat * Math.PI / 180)
-  let best = Infinity, along = 0, traveled = 0
+  let best = Infinity, along = 0, traveled = 0, index = 1, projected
   for (let i = 1; i < points.length; i++) {
     const [a, b] = points[i - 1], [c, d] = points[i]
     const x = (b - lon) * scale, y = (a - lat) * 111320
@@ -15,11 +15,54 @@ export function routeProgress([lat, lon], points) {
     const length = Math.hypot(dx, dy)
     if (distance < best) {
       best = distance
+      index = i
+      projected = [a + t * (c - a), b + t * (d - b)]
       along = traveled + t * length
     }
     traveled += length
   }
-  return { distance: best, along }
+  return { distance: best, along, remaining: traveled - along, index, projected }
+}
+
+
+// 只在最後一段確認抵達，避免環狀路線從終點旁經過就被結束。
+export function createJourney(route) {
+  let furthest = 0, previous, insideAt, finished = false
+  const radius = route.mode === 'foot' ? 18 : route.mode === 'bike' ? 23 : 28
+  const end = route.points.at(-1)
+  return (point, accuracy, time) => {
+    const p = routeProgress(point, route.points)
+    const result = { distance: p.distance }
+    if (finished) return result
+    const gap = previous ? time - previous.time : Infinity
+    if (gap > 10000 || accuracy > 25) {
+      insideAt = undefined
+      previous = null
+    }
+    if (accuracy > 25) return result
+    const toEnd = distanceToRoute(point, [end, end])
+    const nearEnd = p.remaining <= radius && toEnd <= radius && accuracy <= Math.min(20, radius)
+    const length = p.remaining + p.along
+    // 交叉或折返路線，限制單次定位可以跳過的里程。
+    const plausible = !previous || p.along - previous.along <= 35 + (time - previous.acceptedAt) * .055
+    if (plausible && p.distance <= Math.max(14, Math.min(25, accuracy * 1.5)) && p.along > furthest + 1) {
+      furthest = p.along
+      result.progress = p
+    }
+    const finalApproach = length < radius * 2 ? p.along >= length * .7 : true
+    const inside = nearEnd && plausible && finalApproach
+    // 騎車或開車可能兩次定位間就越過終點，沿最後一段行進才接受。
+    const crossed = accuracy <= 20 && previous?.inside && gap <= 6000 && p.remaining < 1 && toEnd <= radius + 35
+    if (inside || crossed) {
+      insideAt ??= time
+      if (time - insideAt >= 800) {
+        finished = true
+        result.arrived = true
+      }
+    } else insideAt = undefined
+    previous = { time, acceptedAt: plausible ? time : previous.acceptedAt, along: plausible ? p.along : previous.along, inside }
+    return result
+  }
 }
 
 const validPoint = p => Array.isArray(p) && Number.isFinite(p[0]) && Math.abs(p[0]) <= 90 &&
@@ -52,7 +95,8 @@ export function createFixFilter() {
   }
 }
 
-export function createRide({ getRoute, request, apply, display, notify }) {
+export function createRide({ getRoute, request, apply, display, notify, progress, arrive }) {
+  let activeRoute, journey
   let latestPoint
   let generation = 0, pending = false, retryAt = 0, last = 0, since = null
   function interrupt() {
@@ -62,6 +106,7 @@ export function createRide({ getRoute, request, apply, display, notify }) {
   }
   function reset() {
     interrupt()
+    activeRoute = journey = null
     last = retryAt = 0
   }
 
@@ -75,12 +120,24 @@ export function createRide({ getRoute, request, apply, display, notify }) {
     if (time - last > 10000) interrupt()
     last = time
     latestPoint = point
-    display(point, accuracy)
+    display(point, accuracy, time)
     const route = getRoute()
+    if (!route) return interrupt()
+    if (activeRoute !== route) {
+      activeRoute = route
+      journey = createJourney(route)
+    }
+    const step = journey(point, accuracy, time)
+    if (step.arrived) {
+      interrupt()
+      arrive?.(route, point)
+      return
+    }
+    if (step.progress) progress?.(step.progress)
     // 精準步行定位可較早發現走錯街口，精度較差時放寬容差。
     const threshold = Math.max(route?.mode === 'foot' ? 25 : 40, accuracy * 2)
     if (!route || route.demo || accuracy > 30 || time < retryAt ||
-        distanceToRoute(point, route.points) <= threshold ||
+        step.distance <= threshold ||
         distanceToRoute(point, [[route.end.lat, route.end.lon], [route.end.lat, route.end.lon]]) <= 50)
       return interrupt()
 
@@ -109,7 +166,7 @@ export function createRide({ getRoute, request, apply, display, notify }) {
       }
       apply({
         ...route, name: `目前位置 → ${end.name}`,
-        start: { name: '目前位置', lat: latitude, lon: longitude },
+        start: { name: '目前位置', lat: latitude, lon: longitude, here: true },
         points, distance_m, duration_s,
       })
       notify('已更新路線，正在查詢沿途危險路口')
@@ -149,10 +206,7 @@ export function createApproach() {
       const radians = heading * Math.PI / 180
       direction = { x: Math.sin(radians), y: Math.cos(radians), speed }
     }
-    const velocity = Number.isFinite(speed) && speed >= 0 ? speed : direction?.speed || 0
-    const radius = velocity >= 8 ? 220 : velocity >= 2.5 ? 120 : 60
     return {
-      radius,
       accepts(road) {
         if (accuracy > 35) return false
         const [east, north] = offset(road.lat, road.lon)

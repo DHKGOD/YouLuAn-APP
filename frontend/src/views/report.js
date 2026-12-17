@@ -1,7 +1,6 @@
 // 路口體檢報告頁：事故數、什麼時候容易出事、時段分布、主要肇因與型態（前 3）、AI 預測、車種與天候、最近事故、匯出
 import { api } from '../api.js'
 import { exportReport } from '../export.js'
-import { elderMode } from '../family.js'
 import { icon } from '../icons.js'
 import { L, createMap, hotspotIcon } from '../map-utils.js'
 import { $, LEVEL, actionSheet, disclaimer, esc, fmt, makePage, toast, toastError } from '../ui.js'
@@ -256,9 +255,9 @@ export function reportView(h, { back = '地圖' } = {}) {
     weather: 'all',
     period: 'all',
     vehicle: 'scooter',
-    age: elderMode() ? 'senior' : 'adult',
-  } // 長輩模式預設 65 歲以上
-  const AI_SHOWN = ['vehicle', 'weather'] // 畫面上只給這兩個選項；時段用路口常見時段，年齡跟長輩模式
+    age: 'adult',
+  }
+  const AI_SHOWN = ['vehicle', 'weather'] // 畫面上只給這兩個選項；時段用路口常見時段
   const short = (k) => {
     const o = AI_OPTS[k].options.find((x) => x.value === scenario[k])
     return k === 'weather' && scenario[k] === 'all'
@@ -293,7 +292,6 @@ export function reportView(h, { back = '地圖' } = {}) {
                   'chevronDown'
                 )}</span></button>`
             ).join('')}
-            ${scenario.age === 'senior' ? '<span class="ai-tag">長輩</span>' : ''}
           </div>
           <div class="ai-top">
             <span class="ai-rank">1</span>

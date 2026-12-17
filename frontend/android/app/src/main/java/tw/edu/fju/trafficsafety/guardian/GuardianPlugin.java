@@ -71,6 +71,40 @@ public class GuardianPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void backgroundStatus(PluginCall call) {
+        android.os.PowerManager manager = getContext().getSystemService(android.os.PowerManager.class);
+        call.resolve(new JSObject().put("unrestricted", manager != null &&
+                manager.isIgnoringBatteryOptimizations(getContext().getPackageName())));
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", getContext().getPackageName(), null));
+        try {
+            getActivity().startActivity(intent);
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException error) {
+            call.reject("請在手機設定找到有路安的應用程式資訊");
+        }
+    }
+
+    @PluginMethod
+    public void requestUsagePermissions(PluginCall call) {
+        if (getPermissionState("location") == PermissionState.GRANTED && !needNotif()) {
+            call.resolve(new JSObject().put("granted", true));
+            return;
+        }
+        requestAllPermissions(call, "usagePermissionsResult");
+    }
+
+    @PermissionCallback
+    private void usagePermissionsResult(PluginCall call) {
+        boolean granted = getPermissionState("location") == PermissionState.GRANTED && !needNotif();
+        call.resolve(new JSObject().put("granted", granted));
+    }
+
+    @PluginMethod
     public void openDeveloperSettings(PluginCall call) {
         try {
             getActivity().startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
@@ -111,9 +145,9 @@ public class GuardianPlugin extends Plugin {
 
     private void doStart(PluginCall call) {
         Intent i = new Intent(getContext(), GuardianService.class);
+        if (call.getArray("routeIds") != null) i.putExtra("routeIds", call.getArray("routeIds").toString());
         i.putExtra("server", call.getString("server", ""));
         i.putExtra("mode", call.getString("mode", "auto"));
-        i.putExtra("elder", call.getBoolean("elder", false));
         i.putExtra("mockLocation", Boolean.TRUE.equals(call.getBoolean("mockLocation", false)));
         i.putExtra("source", call.getString("source", "guardian"));
         if (call.getArray("simulate") != null) {
@@ -134,7 +168,7 @@ public class GuardianPlugin extends Plugin {
             @Override protected void onReceiveResult(int result, Bundle data) {
                 if (!replied.compareAndSet(false, true)) return;
                 handler.removeCallbacks(timeout);
-                if (result == 1) call.resolve(new JSObject().put("running", true));
+                if (result == 1) call.resolve(new JSObject().put("running", true).put("source", i.getStringExtra("source")));
                 else if (result == 2) call.reject("請在 Android 開發人員選項中，將有路安選為模擬位置應用程式", "MOCK_LOCATION");
                 else call.reject("無法啟動背景定位", "START_FAILED");
             }
@@ -150,23 +184,46 @@ public class GuardianPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        getContext().stopService(new Intent(getContext(), GuardianService.class));
-        JSObject r = new JSObject();
-        r.put("running", false);
-        call.resolve(r);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            GuardianService s = GuardianService.instance;
+            if (s != null && s.stopPhoneSimulationIfActive()) {
+                call.resolve(new JSObject().put("running", false).put("phoneRestore", "waiting"));
+                return;
+            }
+            getContext().stopService(new Intent(getContext(), GuardianService.class));
+            call.resolve(new JSObject().put("running", false));
+        });
     }
 
     @PluginMethod
-    public void finishWalk(PluginCall call) {
+    public void setRouteFilter(PluginCall call) {
+        String ids = call.getArray("routeIds") == null ? null : call.getArray("routeIds").toString();
+        getActivity().runOnUiThread(() -> {
+            GuardianService service = GuardianService.instance;
+            if (service != null) service.setRouteFilter(ids);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void speedOverlay(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            GuardianService service = GuardianService.instance;
+            if (service != null) service.setSpeedOverlay(false);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void controlSimulation(PluginCall call) {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             GuardianService service = GuardianService.instance;
-            if (service == null || !"walk".equals(service.status().optString("source"))) {
-                call.resolve(new JSObject().put("taken", false));
+            if (service == null || !service.controlSimulation(call.getDouble("speed", 0.0),
+                    Boolean.TRUE.equals(call.getBoolean("paused", false)))) {
+                call.reject("手機模擬已停止，請重新開始");
                 return;
             }
-            double distance = service.status().optDouble("simDist", 0);
-            service.stopSelf();
-            call.resolve(new JSObject().put("taken", true).put("distance", distance));
+            call.resolve();
         });
     }
 
@@ -174,24 +231,24 @@ public class GuardianPlugin extends Plugin {
     public void status(PluginCall call) {
         GuardianService s = GuardianService.instance;
         try {
-            call.resolve(s == null ? new JSObject().put("running", false) : JSObject.fromJSONObject(s.status()));
+            call.resolve(JSObject.fromJSONObject(s == null ? GuardianService.idleStatus() : s.status()));
         } catch (Exception e) {
             call.reject(e.getMessage());
         }
     }
 
-    /** 「靈動島」懸浮提醒是否已取得「顯示在其他應用程式上層」權限。 */
+    /** 「小球」懸浮提醒是否已取得「顯示在其他應用程式上層」權限。 */
     @PluginMethod
     public void overlayStatus(PluginCall call) {
         JSObject r = new JSObject();
-        r.put("allowed", IslandOverlay.allowed(getContext()));
+        r.put("allowed", android.provider.Settings.canDrawOverlays(getContext()));
         call.resolve(r);
     }
 
     /** 打開系統設定頁，讓使用者開啟「顯示在其他應用程式上層」。 */
     @PluginMethod
     public void requestOverlay(PluginCall call) {
-        if (IslandOverlay.allowed(getContext())) {
+        if (android.provider.Settings.canDrawOverlays(getContext())) {
             JSObject r = new JSObject();
             r.put("allowed", true);
             call.resolve(r);
@@ -207,7 +264,6 @@ public class GuardianPlugin extends Plugin {
         call.resolve(r);
     }
 
-    private IslandOverlay island;
     private int lastNotifyId;
 
     /** 設定頁「危險通知」：style、level、distance、voice、sound、vibrate。守護執行中立即套用提醒距離。 */
@@ -216,9 +272,10 @@ public class GuardianPlugin extends Plugin {
         String style = call.getString("style", "bubble");
         String level = call.getString("level", "low");
         GuardianService.alertPrefs(getContext()).edit()
-                .putString("style", java.util.Arrays.asList("bubble", "island", "both", "banner").contains(style) ? style : "bubble")
+                .putString("style", java.util.Arrays.asList("bubble", "banner", "none").contains(style) ? style : "bubble")
                 .putString("level", java.util.Arrays.asList("low", "medium", "high").contains(level) ? level : "low")
-                .putFloat("distance", (float) Math.max(0.5, Math.min(2.0, call.getDouble("distance", 1.0))))
+                .putInt("stages", call.getInt("stages", 1))
+                .putInt("distanceMeters", Math.max(10, Math.min(100, Math.round(call.getInt("distanceMeters", 60) / 10f) * 10)))
                 .putBoolean("voice", call.getBoolean("voice", true))
                 .putBoolean("sound", call.getBoolean("sound", true))
                 .putBoolean("vibrate", call.getBoolean("vibrate", true))
@@ -229,7 +286,7 @@ public class GuardianPlugin extends Plugin {
     }
 
     /**
-     * App 內模擬行走接近危險路口時呼叫：跳出系統通知＋靈動島＋震動（語音由 App 自己播）。
+     * App 內模擬行走接近危險路口時呼叫：跳出系統通知＋小球＋震動（語音由 App 自己播）。
      * 參數：id、name、level、meters、accidents、tip。沒有通知權限時會先詢問。
      */
     @PluginMethod
@@ -248,12 +305,11 @@ public class GuardianPlugin extends Plugin {
     }
 
     private void sendNotify(PluginCall call) {
-        if (island == null) island = new IslandOverlay(getContext());
-        lastNotifyId = GuardianService.postHotspotAlert(getContext(), island, lastNotifyId, call.getInt("id", 0),
+        lastNotifyId = GuardianService.postHotspotAlert(getContext(), lastNotifyId, call.getInt("id", 0),
                 call.getString("name", "危險路口"), call.getString("level", "low"), call.getInt("meters", 0),
                 call.getInt("accidents", 0), call.getString("tip", "請減速並注意左右來車"));
         JSObject r = new JSObject();
-        r.put("overlay", IslandOverlay.allowed(getContext()));
+        r.put("overlay", android.provider.Settings.canDrawOverlays(getContext()));
         call.resolve(r);
     }
 
@@ -274,7 +330,7 @@ public class GuardianPlugin extends Plugin {
     }
 
     /**
-     * 導航護航：打開 Google 地圖導航到終點（mode：foot→步行、bike→機車、car→開車）。
+     * 導航護航：打開 Google 地圖導航到終點（mode：foot→步行、bike→自行車、moto→機車、car→開車）。
      * 沒裝 Google 地圖時改用一般地圖連結，讓系統選擇地圖 App。
      */
     @PluginMethod
@@ -285,13 +341,19 @@ public class GuardianPlugin extends Plugin {
             return;
         }
         String m = call.getString("mode", "car");
-        String gm = "foot".equals(m) ? "w" : "bike".equals(m) ? "l" : "d"; // l＝兩輪機車
+        String gm = "foot".equals(m) ? "w" : "bike".equals(m) ? "b" : "moto".equals(m) ? "l" : "d";
         Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("google.navigation:q=" + lat + "," + lon + "&mode=" + gm));
         i.setPackage("com.google.android.apps.maps");
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         JSObject r = new JSObject();
         try {
             getContext().startActivity(i);
+            if (Boolean.TRUE.equals(call.getBoolean("simulation", false))) {
+                getActivity().runOnUiThread(() -> {
+                    GuardianService service = GuardianService.instance;
+                    if (service != null) service.setSpeedOverlay(true);
+                });
+            }
             r.put("app", "google");
         } catch (android.content.ActivityNotFoundException e) {
             Intent g = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:" + lat + "," + lon + "?q=" + lat + "," + lon));
@@ -325,11 +387,10 @@ public class GuardianPlugin extends Plugin {
 
     /** 測試提醒：用和實際提醒相同的流程（依設定的提醒方式、聲音、震動）。 */
     private void sendTest(PluginCall call) {
-        if (island == null) island = new IslandOverlay(getContext());
-        lastNotifyId = GuardianService.postHotspotAlert(getContext(), island, lastNotifyId, 0,
+        lastNotifyId = GuardianService.postHotspotAlert(getContext(), lastNotifyId, 0,
                 "測試：中正路 / 思源路", "high", 80, 25, "這是測試。接近危險路口時會像這樣提醒。");
         JSObject r = new JSObject();
-        r.put("overlay", IslandOverlay.allowed(getContext()));
+        r.put("overlay", android.provider.Settings.canDrawOverlays(getContext()));
         call.resolve(r);
     }
 }

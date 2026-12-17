@@ -1,10 +1,10 @@
+import { startZone, advance } from './stages.js'
 import { createFixFilter, createApproach, routeProgress } from './ride.js'
 import { api } from './api.js'
 import { alertPrefs, levelPasses } from './alerts.js'
-import { elderMode } from './family.js'
 import { L } from './map-utils.js'
 import { LEVEL, toast } from './ui.js'
-import { playAlertSound, prepareAlertSound, sameJunction, speak } from './walk.js'
+import { showRiskBubble, playAlertSound, prepareAlertSound, sameJunction, playVoice, sayDistance, stopVoice } from './walk.js'
 
 const RISK_PRIORITY = { high: 12, medium: 6, low: 0 }
 const SEARCH_RADIUS = 750
@@ -25,6 +25,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
   let pending = false
   let lastRequest = -Infinity
   let lastAlert = -Infinity
+  let zone
   let lastAlertPoint
   const alerted = new Map()
 
@@ -33,13 +34,20 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
   function checkHotspots() {
     if (!location || Date.now() - location.timestamp > MAX_POSITION_AGE) return
     const prefs = alertPrefs()
-    const threshold = location.path.radius * prefs.distance * (elderMode() ? 1.5 : 1)
+    const threshold = prefs.distanceMeters
     const nav = getNavigation()
     const progress = nav && routeProgress([location.point.lat, location.point.lng], nav.route.points)
-    const alongRoute = progress && progress.distance <= 25 && nav.hotspots.length > 0
+    const alongRoute = nav && !nav.nearby
+    if (alongRoute && (!progress || progress.distance > 25)) return
     if (!alongRoute && (!area || location.point.distanceTo(area.center) + threshold > SEARCH_RADIUS)) return
     const now = Date.now()
-    if (lastAlertPoint && (now - lastAlert < 2500 ||
+    const offset = road => [(road.lon - location.point.lng) * 111320 * Math.cos(location.point.lat * Math.PI / 180),
+      (road.lat - location.point.lat) * 111320]
+    const roads = alongRoute ? nav.hotspots : area.hotspots
+    if (zone && (!levelPasses(zone.road.level, prefs) || !roads.some(r => r.id === zone.road.id))) zone = null
+    if (zone && location.accuracy <= 20)
+      zone.minimum = Math.min(zone.minimum, Math.hypot(...offset(zone.road)))
+    if (lastAlertPoint && (now - lastAlert < 3000 ||
         location.point.distanceTo(lastAlertPoint) < Math.max(8, Math.min(20, location.accuracy * 1.5)))) return
     for (const [id, zone] of alerted) {
       if (location.point.distanceTo(zone.point) > 100) zone.left = true
@@ -49,7 +57,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     let closest = null
     let nearest = threshold
     let bestScore = Infinity
-    for (const road of alongRoute ? nav.hotspots : area.hotspots) {
+    for (const road of roads) {
       if (alongRoute && (road.distance_to_route_m > 24 ||
           road.along_m < progress.along - 8 || road.along_m > progress.along + threshold)) continue
       if (!levelPasses(road.level, prefs) || alerted.has(road.id) || !location.path.accepts(road)) continue
@@ -62,17 +70,34 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
         bestScore = score
       }
     }
+    if (closest) {
+      zone = startZone(closest, nearest, now, prefs, ...offset(closest))
+    } else if (zone) {
+      const [x,y] = offset(zone.road)
+      const range = Math.hypot(x,y)
+      const step = advance(zone, {range, ahead: x * zone.x + y * zone.y,
+        accuracy: location.accuracy, speed: location.speed, now, sample: location.timestamp,
+        approaching: location.path.accepts(zone.road)}, prefs)
+      if (step === 'warn') {
+        closest = zone.road
+        nearest = range
+      } else if (step === 'pass' || step === 'reset') {
+        if (step === 'pass' && prefs.voice) playVoice('pass', '通過')
+        zone = null
+      }
+    }
     if (!closest) return
     lastAlert = now
     lastAlertPoint = location.point
     alerted.set(closest.id, { time: now, road: closest, point: L.latLng(closest.lat, closest.lon) })
-    const meters = Math.max(0, Math.round(nearest / 10) * 10)
+    const meters = Math.max(5, Math.round(nearest / 5) * 5)
     const label = LEVEL[closest.level]?.label || '注意'
-    toast(`附近${label}路口・${closest.name}・約 ${meters} 公尺`, {
+    if (prefs.style === 'bubble') showRiskBubble(closest, meters, onOpenReport)
+    else toast(`附近${label}路口・${closest.name}・約 ${meters} 公尺`, {
       icon: 'warningFill', color: 'var(--red)', ms: 6500, onClick: () => onOpenReport(closest),
     })
     if (prefs.sound) playAlertSound()
-    if (prefs.voice) speak(`注意，附近約${meters}公尺有${label}路口`)
+    if (prefs.voice) sayDistance(nearest, prefs.sound)
   }
 
   async function onLocation(position, run) {
@@ -100,9 +125,10 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     }, Math.max(0, MAX_POSITION_AGE - (Date.now() - position.timestamp)))
     const point = L.latLng(latitude, longitude)
     const first = !location && !area && lastRequest === -Infinity
-    location = { point, path: approach(position.coords, position.timestamp), timestamp: position.timestamp, accuracy: Math.ceil(position.coords.accuracy) }
+    location = { point, speed: position.coords.speed || 0, path: approach(position.coords, position.timestamp), timestamp: position.timestamp, accuracy: Math.ceil(position.coords.accuracy) }
     if (area) showAccuracy()
     onPosition(point, first, position)
+    if (!active(run)) return
     const moved = !area || area.center.distanceTo(point) >= REFRESH_DISTANCE
     const expired = area && Date.now() - area.loadedAt >= 60000
     checkHotspots()
@@ -131,6 +157,8 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
   }
 
   function clearLocation() {
+    zone = null
+    stopVoice()
     clearInterval(watchdog)
     clearTimeout(expiryTimer)
     generation += 1
@@ -145,9 +173,11 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
   function stop() {
     enabled = false
     clearLocation()
-    alerted.clear()
-    lastAlert = -Infinity
-    lastAlertPoint = null
+    // 快速切換守候與導航時，保留同一路口的短期去重紀錄。
+    if (Date.now() - lastAlert > ALERT_COOLDOWN) {
+      alerted.clear()
+      lastAlertPoint = null
+    }
     onStatus('未開啟')
   }
 
@@ -205,8 +235,8 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
         return
       }
       enabled = true
-      if (alertPrefs().sound) prepareAlertSound()
-      if (announce && alertPrefs().voice) speak(getNavigation() ? '已開始導航' : '已開啟定位提醒')
+      if (alertPrefs().sound || alertPrefs().voice) prepareAlertSound()
+      if (announce && alertPrefs().voice && alertPrefs().style !== 'none') playVoice(getNavigation() ? 'start' : 'guard', getNavigation() ? '已開始導航' : '已開啟全方位守候')
       watch()
     },
     stop,
