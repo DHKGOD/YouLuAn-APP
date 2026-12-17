@@ -4,7 +4,7 @@ import { api } from './api.js'
 import { alertPrefs, levelPasses } from './alerts.js'
 import { L } from './map-utils.js'
 import { LEVEL, toast } from './ui.js'
-import { showRiskBubble, playAlertSound, prepareAlertSound, sameJunction, playVoice, sayDistance, stopVoice, playPassTone } from './walk.js'
+import { showRiskBubble, playAlertSound, prepareAlertSound, sameJunction, playVoice, sayDistance, stopVoice } from './walk.js'
 
 const RISK_PRIORITY = { high: 12, medium: 6, low: 0 }
 const SEARCH_RADIUS = 750
@@ -105,8 +105,18 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
         closest = zone.road
         nearest = range
       } else if (step === 'pass' || step === 'reset') {
-        if (step === 'pass' && (prefs.voice || prefs.sound)) playPassTone()
-        zone = null
+        const next = step === 'pass' && roads.find(road => road.id !== zone.road.id && !sameJunction(road, zone.road) &&
+          levelPasses(road.level, prefs) && (alongRoute
+            ? road.distance_to_route_m <= 24 && road.along_m >= progress.along - 8 && road.along_m <= progress.along + threshold + 30
+            : location.path.accepts(road) && location.point.distanceTo([road.lat, road.lon]) <= threshold + 30))
+        if (next && alerted.has(next.id)) {
+          // 密集路口：下一個已提醒過，直接接續追蹤，整區通過才說「通過」
+          zone = startZone(next, location.point.distanceTo([next.lat, next.lon]), now, prefs, ...offset(next))
+          zone.prefs = prefs
+        } else {
+          if (step === 'pass' && !next && prefs.voice && prefs.passVoice !== false && prefs.style !== 'none') playVoice('pass', '通過')
+          zone = null
+        }
       }
     }
     if (!closest) return

@@ -119,6 +119,7 @@ export function startWalk({
   let playing = true
   let last = performance.now()
   const alerted = new Set()
+  let passing = null // 最近提醒、尚未通過的路口（用來播報「通過」）
   let frame = null
   let alertTimer = null
   const marker = L.marker(ROUTE.points[0], { icon: walkerIcon(), zIndexOffset: 2000 }).addTo(map)
@@ -264,10 +265,23 @@ export function startWalk({
             }
           }
           ahead.__ahead = Math.max(10, gap)
-          if (levelPasses(ahead.level, prefs)) showAlert(ahead) // 低於設定等級的路口不提醒
+          if (levelPasses(ahead.level, prefs)) {
+            showAlert(ahead) // 低於設定等級的路口不提醒
+            passing = ahead // 密集路口：新提醒直接接手，前一個不另外說「通過」
+          }
         }
       } else {
         $('.walk-next', panel).textContent = `沒有更多危險路口・剩 ${fmt.dist(total - dist)}`
+      }
+      if (passing && dist > passing.along_m + 15) {
+        // 密集路口：前方緊接著還有危險路口就先不說「通過」，整區離開才說一次。
+        const next = hotspots.find((h) => h.id !== passing.id && !sameJunction(h, passing)
+          && levelPasses(h.level, prefs) && h.along_m > dist - 10 && h.along_m - dist <= prefs.distanceMeters + 30)
+        if (next && alerted.has(next.id)) passing = next
+        else {
+          if (!next && !native && prefs.voice && prefs.passVoice !== false && total - dist > 10) speak('通過')
+          passing = null
+        }
       }
       if (!native && dist >= total) {
         playing = false
@@ -286,6 +300,7 @@ export function startWalk({
       if (!native && dist >= total) {
         dist = 0
         alerted.clear()
+        passing = null
       }
       playing = !playing
       control()

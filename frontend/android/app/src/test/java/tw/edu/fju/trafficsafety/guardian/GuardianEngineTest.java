@@ -213,4 +213,57 @@ public class GuardianEngineTest {
         assertNull(fix(22,14000));
         assertNull(fix(30,18000));
     }
+
+    @Test public void isolatedIntersectionSaysPassedOnce() {
+        e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1,"甲 / 乙",HLAT,HLON,"high",5)));
+        long time = 0;
+        assertNotNull(fix(59, time += 5000));
+        for (double d : new double[]{50,34,24,14,3}) assertNull(fix(d, time += 5000));
+        assertNull(fix(-15, time += 5000));
+        GuardianEngine.Alert pass = fix(-19, time += 2000);
+        assertNotNull(pass);
+        assertTrue(pass.passed);
+        assertNull(fix(-25, time += 4000));
+    }
+
+    @Test public void denseIntersectionsWaitUntilWholeZoneIsPassed() {
+        // 甲路口在 0 m，丙路口在北方 100 m：通過甲時丙已在提醒範圍＋30 m 內，不能中途說「通過」
+        e.setHotspots(Arrays.asList(
+                new GuardianEngine.Hotspot(1,"甲 / 乙",HLAT,HLON,"high",5),
+                new GuardianEngine.Hotspot(2,"丙 / 丁",HLAT + 100*M,HLON,"high",5)));
+        long time = 0;
+        GuardianEngine.Alert first = fix(59, time += 5000);
+        assertNotNull(first);
+        assertEquals(1, first.hotspot.id);
+        for (double d : new double[]{50,34,24,14,3}) assertNull(fix(d, time += 5000));
+        assertNull(fix(-15, time += 5000));
+        assertNull(fix(-19, time += 2000)); // 密集區：不說「通過」
+        GuardianEngine.Alert second = fix(-41, time += 5000);
+        assertNotNull(second);
+        assertFalse(second.passed);
+        assertEquals(2, second.hotspot.id);
+        for (double d : new double[]{-50,-66,-76,-86,-97}) {
+            GuardianEngine.Alert a = fix(d, time += 5000);
+            assertTrue(a == null || !a.passed);
+        }
+        assertNull(fix(-115, time += 5000));
+        GuardianEngine.Alert pass = fix(-119, time += 2000);
+        assertNotNull(pass);
+        assertTrue(pass.passed);
+        assertEquals(2, pass.hotspot.id);
+    }
+
+    @Test public void denseAlreadyAlertedNextIsFollowedWithoutPass() {
+        // 兩個路口很近，第二個在通過第一個前就已提醒：只在最後說一次「通過」
+        e.setHotspots(Arrays.asList(
+                new GuardianEngine.Hotspot(1,"甲 / 乙",HLAT,HLON,"high",5),
+                new GuardianEngine.Hotspot(2,"丙 / 丁",HLAT + 45*M,HLON,"high",5)));
+        long time = 0;
+        int passes = 0;
+        for (double d = 59; d >= -80; d -= 4) {
+            GuardianEngine.Alert a = fix(d, time += 3600);
+            if (a != null && a.passed) { passes++; assertEquals(2, a.hotspot.id); }
+        }
+        assertEquals(1, passes);
+    }
 }

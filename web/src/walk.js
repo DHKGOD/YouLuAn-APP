@@ -426,14 +426,28 @@ export function startWalk({
           showAlert(danger, range)
         } else if (zone) {
           const ahead = zone.road.along_m - dist
+          // 加速時一格可能從 +22 公尺直接跳到 −15 公尺：用這一格走過的線段算最接近距離。
+          const low = Math.min(previousDist, dist), high = Math.max(previousDist, dist)
+          const closest = zone.road.along_m >= low && zone.road.along_m <= high ? 0
+            : Math.min(Math.abs(zone.road.along_m - previousDist), Math.abs(ahead))
+          zone.minimum = Math.min(zone.minimum, closest)
           const step = advance(zone, {range: Math.abs(ahead), ahead, accuracy: 0,
             speed: transport.kmh / 3.6 * speed, now, sample: now, approaching: ahead > 0}, prefs)
           if (step === 'warn') {
             lastWarning = now
             showAlert(zone.road, ahead)
           } else if (step === 'pass' || step === 'reset') {
-            if (step === 'pass' && prefs.voice && !danger && total - dist > 10) playVoice('pass', '通過')
-            zone = null
+            // 密集路口：前方緊接著還有危險路口就先不說「通過」，整區離開才說一次。
+            const next = step === 'pass' && orderedHotspots.find((road) => road.id !== zone.road.id
+              && !sameJunction(road, zone.road) && levelPasses(road.level, prefs)
+              && road.along_m > dist - 10 && road.along_m - dist <= prefs.distanceMeters + 30)
+            if (next && alerted.has(next.id)) {
+              zone = startZone(next, Math.max(0, next.along_m - dist), now, prefs)
+            } else {
+              if (step === 'pass' && !next && !danger && prefs.voice && prefs.passVoice !== false
+                && total - dist > 10) playVoice('pass', '通過')
+              zone = null
+            }
           }
         }
       }

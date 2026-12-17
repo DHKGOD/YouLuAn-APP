@@ -28,6 +28,7 @@ const DEFAULTS = {
   distanceMeters: 60,
   stages: 1,
   voice: true,
+  passVoice: true,
   sound: true,
   vibrate: true,
 }

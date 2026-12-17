@@ -118,6 +118,24 @@ public class GuardianEngine {
         exitSamples = minRange <= 18 && behind && away ? exitSamples + 1 : 0;
         if (now - lastGpsAlert < 3500) return null;
         if (exitSamples >= 2) {
+            // 密集路口：前方緊接著還有危險路口時先不說「通過」，直接接續下一個，離開整個區塊才播報。
+            Hotspot next = denseNext(lat, lon, allowed);
+            if (next != null) {
+                Long alertedAt = lastAlertAt.get(next.id);
+                if (zones.containsKey(next) || (alertedAt != null && now - alertedAt <= COOLDOWN_MS)) {
+                    double nx = (next.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
+                    double ny = (next.lat - lat) * 111320;
+                    current = next;
+                    minRange = Math.hypot(nx, ny);
+                    startX = nx / Math.max(1, minRange);
+                    startY = ny / Math.max(1, minRange);
+                    nextStage = stageAt(minRange, currentRadius) + 1;
+                    exitSamples = 0;
+                } else {
+                    current = null; // 下一筆定位由 check() 正常提醒下一個路口
+                }
+                return null;
+            }
             Alert pass = new Alert(current, range, effectiveMode(speed));
             pass.passed = true;
             current = null;
@@ -128,6 +146,24 @@ public class GuardianEngine {
                 || range < accuracy || x * dx + y * dy <= 0) return null;
         nextStage = stage + 1;
         return new Alert(current, range, effectiveMode(speed));
+    }
+
+    /** 目前路口之外，提醒範圍（再多 30 公尺）內、位在前方的其他危險路口；沒有則回傳 null。 */
+    private Hotspot denseNext(double lat, double lon, java.util.function.Predicate<Hotspot> allowed) {
+        double scale = 111320 * Math.cos(Math.toRadians(lat));
+        double reach = Math.max(currentRadius, 80) + 30;
+        boolean hasDirection = dx != 0 || dy != 0;
+        Hotspot best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (Hotspot h : hotspots) {
+            if (h == current || (current != null && (h.id == current.id || sameJunction(h, current))) || !allowed.test(h)) continue;
+            double east = (h.lon - lon) * scale, north = (h.lat - lat) * 111320;
+            double d = Math.hypot(east, north);
+            if (d > reach) continue;
+            if (d > 14 && hasDirection && east * dx + north * dy <= 0) continue; // 已在身後
+            if (d < bestDistance) { best = h; bestDistance = d; }
+        }
+        return best;
     }
 
     public synchronized void setHotspots(List<Hotspot> list) {

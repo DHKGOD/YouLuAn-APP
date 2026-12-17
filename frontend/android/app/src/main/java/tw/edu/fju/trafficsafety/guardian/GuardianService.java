@@ -793,7 +793,8 @@ public class GuardianService extends Service {
         GuardianEngine.Hotspot h = a.hotspot;
         if (!levelPasses(this, h.level)) return; // 設定只提醒較高風險
         if (a.passed) {
-            speak("已通過路口");
+            // 設定「通過路口播報『通過』」關閉時保持安靜；密集路口由引擎等整區通過才送出。
+            if (alertPrefs(this).getBoolean("passVoice", true)) speak("通過");
             return;
         }
         int meters = roundMeters(a.distance);

@@ -132,6 +132,12 @@ export function settingsView({ openAdmin, devWalk }) {
           <input type="checkbox" class="ios-switch" data-sw="voice">
         </label>
         <label class="cell" style="--sep-inset:58px">
+          <span class="cell-icon" style="background:var(--green)">${icon('checkmark')}</span>
+          <span class="cell-main"><span class="cell-title">通過路口播報「通過」</span>
+            <span class="cell-sub">離開危險路段後播報「通過」，密集路口會等全部通過再播</span></span>
+          <input type="checkbox" class="ios-switch" data-sw="passVoice">
+        </label>
+        <label class="cell" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--pink, #ff2d55)">${icon('bolt')}</span>
           <span class="cell-main"><span class="cell-title">提示音</span></span>
           <input type="checkbox" class="ios-switch" data-sw="sound">
@@ -337,6 +343,12 @@ export function settingsView({ openAdmin, devWalk }) {
     distance.value = pr.distanceMeters
     showDistance()
     for (const input of p.el.querySelectorAll('[data-sw], [data-gtest]')) input.disabled = pr.style === 'none'
+    // 「通過」播報跟著語音播報：語音關閉時一起停用並調淡。
+    const passSwitch = $('[data-sw="passVoice"]', p.el)
+    if (passSwitch) {
+      passSwitch.disabled = pr.style === 'none' || !pr.voice
+      passSwitch.closest('label').style.opacity = passSwitch.disabled ? '.45' : ''
+    }
     // 提醒方式為「無」時距離沒有作用，一起停用並調淡。
     distance.disabled = pr.style === 'none'
     distance.closest('.distance-cell').style.opacity = pr.style === 'none' ? '.45' : ''

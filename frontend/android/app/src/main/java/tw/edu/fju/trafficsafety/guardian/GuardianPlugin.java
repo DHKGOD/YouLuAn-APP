@@ -277,6 +277,7 @@ public class GuardianPlugin extends Plugin {
                 .putInt("stages", call.getInt("stages", 1))
                 .putInt("distanceMeters", Math.max(10, Math.min(100, Math.round(call.getInt("distanceMeters", 60) / 10f) * 10)))
                 .putBoolean("voice", call.getBoolean("voice", true))
+                .putBoolean("passVoice", call.getBoolean("passVoice", true))
                 .putBoolean("sound", call.getBoolean("sound", true))
                 .putBoolean("vibrate", call.getBoolean("vibrate", true))
                 .apply();

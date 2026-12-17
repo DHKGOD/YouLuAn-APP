@@ -3,7 +3,7 @@ import { api } from '../api.js'
 import { exportReport } from '../export.js'
 import { icon } from '../icons.js'
 import { L, createMap, hotspotIcon } from '../map-utils.js'
-import { $, LEVEL, actionSheet, disclaimer, esc, fmt, makePage, toast, toastError } from '../ui.js'
+import { $, LEVEL, actionSheet, esc, fmt, makePage, toast, toastError } from '../ui.js'
 
 const PALETTE = [
   'var(--blue)',
@@ -209,8 +209,7 @@ export function reportView(h, { back = '地圖' } = {}) {
             )
             .join('')}
         </div>
-      </div>
-      ${disclaimer(d.disclaimer)}`
+      </div>`
   }
 
   /* AI 肇因情境預測（模型尚未訓練時不顯示） */
