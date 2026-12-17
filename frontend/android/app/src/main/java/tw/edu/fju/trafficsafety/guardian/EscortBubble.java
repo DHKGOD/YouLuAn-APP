@@ -107,7 +107,8 @@ public class EscortBubble {
 
     /** 小球目前看得到（有建立、沒有因為回到本 App 而藏起來），可以在旁邊彈出提醒。 */
     public boolean canShowTip() {
-        return view != null && !hiddenByApp;
+        // 未附加到視窗（懸浮權限被收回等）時視為看不到，改由系統通知提醒。
+        return view != null && !hiddenByApp && view.isAttachedToWindow();
     }
 
     /**

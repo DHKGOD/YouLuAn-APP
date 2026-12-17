@@ -38,7 +38,7 @@ export function alertPrefs() {
     const prefs = { ...DEFAULTS, ...saved, distanceMeters: distanceMeters(saved) }
     delete prefs.distance
     if (![1, 2, 3].includes(prefs.stages)) prefs.stages = 1
-    if (!ALERT_STYLES.some(item => item.value === prefs.style)) prefs.style = 'banner'
+    if (!ALERT_STYLES.some(item => item.value === prefs.style)) prefs.style = DEFAULTS.style
     return prefs
   } catch {
     return { ...DEFAULTS }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { startZone, advance } from '../src/stages.js'
+import { startZone, advance, stageAt, usableStages } from '../src/stages.js'
 
 function simulate(stages, samples, speed=2) {
   const prefs={stages, distanceMeters:60}
@@ -24,4 +24,12 @@ test('掉頭、暫停、飄移不當成通過',()=>{
 })
 test('快速移動時不補報錯過的分段',()=>{
   assert.deepEqual(simulate(3,[[1000,30],[2000,15],[3500,5],[5000,-18],[6000,-28]],15),['pass'])
+})
+
+test('short reminder distance reduces stages instead of collapsing them', () => {
+  assert.equal(usableStages(3, 10), 1)
+  assert.equal(usableStages(3, 30), 2)
+  assert.equal(usableStages(3, 60), 3)
+  assert.equal(stageAt(5, {stages: 3, distanceMeters: 10}), 1)
+  assert.equal(stageAt(9, {stages: 3, distanceMeters: 30}), 2)
 })

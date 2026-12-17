@@ -337,6 +337,9 @@ export function settingsView({ openAdmin, devWalk }) {
     distance.value = pr.distanceMeters
     showDistance()
     for (const input of p.el.querySelectorAll('[data-sw], [data-gtest]')) input.disabled = pr.style === 'none'
+    // 提醒方式為「無」時距離沒有作用，一起停用並調淡。
+    distance.disabled = pr.style === 'none'
+    distance.closest('.distance-cell').style.opacity = pr.style === 'none' ? '.45' : ''
     $('.pv-hint', p.el).textContent = pr.style === 'none' ? '已關閉危險路口提醒，定位與導航照常運作。' : ''
   }
   async function pickPref(k) {

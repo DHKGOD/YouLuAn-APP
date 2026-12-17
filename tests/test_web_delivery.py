@@ -33,7 +33,7 @@ def test_website_has_protected_entry_and_relative_api_configuration(site):
 
 @pytest.mark.parametrize('path', [
     '/private.env', '/YouLuAn.ipa', '/updates/revisions/4/index.html',
-    '/assets/source.pem', '/assets/%2e%2e/private.env', '/api/admin/stats',
+    '/assets/source.pem', '/assets/%2e%2e/private.env', '/api/reports',
 ])
 def test_website_never_becomes_a_private_file_or_ipa_server(site, path):
     with TestClient(create_gateway(KEY, web_root=site)) as client:
@@ -57,3 +57,9 @@ def test_native_updates_are_retired_and_same_origin_browser_api_still_works(site
         assert client.post('/'+KEY+'/api/hotspots/route', json={}, headers={'Origin': 'https://other.example'}).status_code == 403
         assert client.get('/'+KEY+'/api/reports').status_code == 404
         assert client.post('/'+KEY+'/api/reports', json={}).status_code == 404
+
+
+def test_hashed_assets_are_cached_but_index_is_not(site):
+    with TestClient(create_gateway(KEY, web_root=site)) as client:
+        assert client.get('/'+KEY+'/').headers['cache-control'] == 'no-store'
+        assert client.get('/'+KEY+'/assets/main.js').headers['cache-control'] == 'public, max-age=31536000, immutable'

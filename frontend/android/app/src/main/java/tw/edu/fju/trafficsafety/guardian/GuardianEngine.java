@@ -9,7 +9,7 @@ import java.util.Map;
  * 守護模式的判斷邏輯（純 Java，不依賴 Android，方便單元測試）。
  *
  * 規則：
- * 1. 依交通方式決定提醒距離：步行 60 m、騎車 120 m、開車 220 m；「自動」依速度判斷。
+ * 1. 使用者設定的距離（10–100 m）是步行基準；騎車 ×1.6、開車／搭車 ×2.5（上限 280 m），「自動」依速度判斷。
  * 2. 搭乘大眾運輸（transit）時不提醒（乘客不需要路口提醒）。
  * 3. 只在「正在接近」路口時提醒：距離比上一次定位更近，或剛進入範圍。
  * 4. 同一個路口 10 分鐘內不重複提醒。
@@ -73,9 +73,28 @@ public class GuardianEngine {
         stages = count >= 1 && count <= 3 ? count : 1;
     }
 
-    private int stageAt(double distance) {
-        if (stages == 3 && distance <= Math.round(alertMeters * .25 / 5) * 5) return 3;
-        if (stages > 1 && distance <= Math.round(alertMeters * (stages == 2 ? .42 : .58) / 5) * 5) return 2;
+    public static final int MAX_RADIUS = 280;
+    private int currentRadius = 60;
+
+    /** 交通方式的距離倍率：速度越快越早提醒。 */
+    public static double modeFactor(String mode) {
+        return "bike".equals(mode) ? 1.6 : ("car".equals(mode) || "transit".equals(mode)) ? 2.5 : 1.0;
+    }
+
+    /** 實際提醒半徑：設定距離 × 交通方式倍率，最多 280 公尺。 */
+    public synchronized int radiusFor(String mode) {
+        return (int) Math.min(MAX_RADIUS, Math.round(alertMeters * modeFactor(mode)));
+    }
+
+    // 距離太短時後段會和前段重疊（10 公尺時都變成 5 公尺而永遠不會播），因此自動減少段數。
+    static int usableStages(int stages, double radius) {
+        return radius < 20 ? 1 : radius < 40 ? Math.min(stages, 2) : stages;
+    }
+
+    private int stageAt(double distance, double radius) {
+        int n = usableStages(stages, radius);
+        if (n == 3 && distance <= Math.max(10, Math.round(radius * .25 / 5) * 5)) return 3;
+        if (n > 1 && distance <= Math.max(10, Math.round(radius * (n == 2 ? .42 : .58) / 5) * 5)) return 2;
         return 1;
     }
 
@@ -88,7 +107,7 @@ public class GuardianEngine {
         double x = (current.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
         double y = (current.lat - lat) * 111320;
         double range = Math.hypot(x, y);
-        if (range > alertMeters + 60 || !allowed.test(current) || gap > 15000) {
+        if (range > currentRadius + 60 || !allowed.test(current) || gap > 15000) {
             current = null;
             return null;
         }
@@ -104,7 +123,7 @@ public class GuardianEngine {
             current = null;
             return pass;
         }
-        int stage = stageAt(range);
+        int stage = stageAt(range, currentRadius);
         if (stage < nextStage || behind || range > minRange + 1 || range < Math.max(6, speed * 1.6)
                 || range < accuracy || x * dx + y * dy <= 0) return null;
         nextStage = stage + 1;
@@ -150,6 +169,16 @@ public class GuardianEngine {
     public synchronized void resetDirection() {
         originTime = -1;
         current = null;
+    }
+
+    /** 重新開始守護時清掉 10 分鐘去重紀錄，現場重跑同一條路線也會再提醒。 */
+    public synchronized void resetAlerts() {
+        lastAlertAt.clear();
+        lastDistance.clear();
+        zones.clear();
+        leftZone.clear();
+        current = null;
+        lastGpsAlert = -1;
     }
 
     // 步行時累積幾公尺再估方向，低精度座標不拿來判斷隔壁街。
@@ -231,7 +260,8 @@ public class GuardianEngine {
             minRange = alert.distance;
             startX = (current.lon - lon) * scale / Math.max(1, minRange);
             startY = (current.lat - lat) * 111320 / Math.max(1, minRange);
-            nextStage = stageAt(minRange) + 1;
+            currentRadius = radiusFor(alert.mode);
+            nextStage = stageAt(minRange, currentRadius) + 1;
             lastSample = now;
             exitSamples = 0;
         }
@@ -252,7 +282,7 @@ public class GuardianEngine {
         });
         String mode = effectiveMode(speed);
         if ("transit".equals(mode)) return null;
-        double radius = alertMeters;
+        double radius = radiusFor(mode);
         Alert best = null;
         for (Hotspot hotspot : hotspots) {
             double distanceM = distance(lat, lon, hotspot.lat, hotspot.lon);

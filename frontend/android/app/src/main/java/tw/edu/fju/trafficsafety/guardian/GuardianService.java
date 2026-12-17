@@ -12,6 +12,9 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.speech.tts.UtteranceProgressListener;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -123,6 +126,11 @@ public class GuardianService extends Service {
             com.google.android.gms.tasks.Tasks.forResult(null);
     private String source = "guardian";    // guardian：背景守護；walk：App 內模擬行走切到背景時接手
     private boolean fixedHotspots;          // 使用 App 傳來的路線危險路口，不向伺服器下載
+    private boolean loadFailed;             // 最近一次下載附近路口失敗（介面顯示警告）
+    static final int MIN_GUARDIAN_ACCIDENTS = 3; // 和地圖／導航一致：至少 3 件事故才提醒
+    private AudioManager audio;
+    private AudioFocusRequest focusRequest;
+    private volatile String speakingId;
 
     public static boolean isRunning() {
         return instance != null;
@@ -157,8 +165,14 @@ public class GuardianService extends Service {
                 if (r < 0) r = tts.setLanguage(Locale.CHINESE);
                 ttsReady = r >= 0;
                 tts.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 會暫時壓低其他 App（如導航）的聲音
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 搭配音訊焦點暫時壓低音樂
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { releaseSpeechFocus(id); }
+                    @Override public void onError(String id) { releaseSpeechFocus(id); }
+                    @Override public void onStop(String id, boolean interrupted) { releaseSpeechFocus(id); }
+                });
             }
             if (pendingSpeech != null && System.currentTimeMillis() - speechAt < 6000)
                 speak(pendingSpeech);
@@ -184,6 +198,7 @@ public class GuardianService extends Service {
             lastPhoneRestore = null;
             restoringPhoneLocation = false;
             clearPhoneCheckpoint();
+            engine.resetAlerts(); // 每次重新開始都可再提醒同一路口（現場重跑不漏報）
             server = intent.getStringExtra("server") != null ? intent.getStringExtra("server") : server;
             engine.setUserMode(intent.getStringExtra("mode"));
             String sim = intent.getStringExtra("simulate");
@@ -257,6 +272,8 @@ public class GuardianService extends Service {
         if (bubble != null) bubble.remove();
         if (callback != null) fused.removeLocationUpdates(callback);
         if (tts != null) tts.shutdown();
+        speakingId = null;
+        abandonSpeechFocus();
         io.shutdownNow();
         instance = null;
         StatusListener l = listener;
@@ -714,7 +731,8 @@ public class GuardianService extends Service {
         io.execute(() -> {
             try {
                 // 守護需要完整的附近候選，不能只取全區事故數前 200 名，否則眼前的路口也可能漏掉。
-                URL url = new URL(server + "/api/hotspots/near?lat=" + lat + "&lon=" + lon + "&radius=" + RADIUS_M + "&complete=true");
+                URL url = new URL(server + "/api/hotspots/near?lat=" + lat + "&lon=" + lon + "&radius=" + RADIUS_M
+                        + "&complete=true&min_accidents=" + MIN_GUARDIAN_ACCIDENTS);
                 HttpURLConnection c = (HttpURLConnection) url.openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(15000);
@@ -724,9 +742,10 @@ public class GuardianService extends Service {
                     while ((line = r.readLine()) != null) sb.append(line);
                 }
                 JSONArray arr = new JSONObject(sb.toString()).getJSONArray("hotspots");
-                List<GuardianEngine.Hotspot> nearby = parse(arr);
+                List<GuardianEngine.Hotspot> nearby = guardianOnly(parse(arr));
                 main.post(() -> {
                     if (instance != this || fixedHotspots) return;
+                    loadFailed = false;
                     engine.setHotspots(nearby);
                     loadLat = lat;
                     loadLon = lon;
@@ -735,6 +754,7 @@ public class GuardianService extends Service {
                 });
             } catch (Exception e) {
                 Log.w(TAG, "下載危險路口失敗，使用快取", e);
+                main.post(() -> { if (instance == this) { loadFailed = true; publish(); } });
             } finally {
                 main.post(() -> loading = false);
             }
@@ -746,8 +766,15 @@ public class GuardianService extends Service {
         server = sp.getString("server", "");
         try {
             String c = sp.getString("cache", null);
-            if (c != null) engine.setHotspots(parse(new JSONArray(c)));
+            if (c != null) engine.setHotspots(guardianOnly(parse(new JSONArray(c))));
         } catch (Exception ignored) { }
+    }
+
+    /** 背景守候只提醒地圖上也會出現的路口（至少 3 件事故），舊版後端沒有過濾參數時在這裡補過濾。 */
+    private static List<GuardianEngine.Hotspot> guardianOnly(List<GuardianEngine.Hotspot> list) {
+        List<GuardianEngine.Hotspot> kept = new ArrayList<>();
+        for (GuardianEngine.Hotspot h : list) if (h.accidents >= MIN_GUARDIAN_ACCIDENTS) kept.add(h);
+        return kept;
     }
 
     private static List<GuardianEngine.Hotspot> parse(JSONArray arr) throws Exception {
@@ -766,17 +793,48 @@ public class GuardianService extends Service {
         GuardianEngine.Hotspot h = a.hotspot;
         if (!levelPasses(this, h.level)) return; // 設定只提醒較高風險
         if (a.passed) {
-            speak("通過");
+            speak("已通過路口");
             return;
         }
-        int meters = Math.max(5, (int) Math.round(a.distance / 5.0) * 5);
-        String tip = "car".equals(a.mode) ? "請減速，注意轉彎車與機車" : "bike".equals(a.mode) ? "請減速，注意左右來車與開車門" : "過馬路前左右看，別低頭看手機";
+        int meters = roundMeters(a.distance);
+        String tip = tipFor(a.mode, engine.getUserMode());
         lastAlertText = h.name + "（" + meters + " m）";
         lastAlertId = postHotspotAlert(this, lastAlertId, h.id, h.name, h.level, meters, h.accidents, tip);
         if ("bubble".equals(alertPrefs(this).getString("style", "bubble"))) bubble.alert(meters, h.level);
         // 語音也要短：騎車、開車時只需要知道「多遠、多危險」
-        speak(a.distance < 5 ? "注意，接近危險路口" : "前方" + meters + "公尺，危險路口");
+        speak(voiceText(a.distance));
         publish();
+    }
+
+    /** 距離統一取最近 5 公尺（背景守護、App 內模擬、網頁共用規則）。 */
+    static int roundMeters(double distance) {
+        return Math.max(5, (int) Math.round(distance / 5.0) * 5);
+    }
+
+    /** 語音統一：「前方 N 公尺，危險路口」，5 公尺內改說「注意，接近危險路口」。 */
+    static String voiceText(double distance) {
+        return distance < 5 ? "注意，接近危險路口" : "前方" + roundMeters(distance) + "公尺，危險路口";
+    }
+
+    /** 自動判斷成騎車／開車時可能其實是公車乘客，不叫人「減速」，改用中性提醒。 */
+    static String tipFor(String mode, String userMode) {
+        boolean auto = userMode == null || "auto".equals(userMode);
+        if ("transit".equals(mode) || (auto && ("car".equals(mode) || "bike".equals(mode))))
+            return "前方危險路口，請留意周遭車況";
+        if ("car".equals(mode)) return "請減速，注意轉彎車與機車";
+        if ("bike".equals(mode)) return "請減速，注意左右來車與開車門";
+        return "過馬路前左右看，別低頭看手機";
+    }
+
+    /** 鎖屏或螢幕關閉時看不到小球，必須改發系統通知。 */
+    static boolean screenHidden(Context ctx) {
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return (km != null && km.isKeyguardLocked()) || (pm != null && !pm.isInteractive());
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** 「前方高風險路口」「前方中風險路口」「前方注意路口」 */
@@ -797,9 +855,10 @@ public class GuardianService extends Service {
         String style = ap.getString("style", "bubble");
         if ("none".equals(style)) return 0;
         boolean vib = ap.getBoolean("vibrate", true), snd = ap.getBoolean("sound", true);
-        if ("bubble".equals(style)) {
+        if ("bubble".equals(style) && !screenHidden(ctx)) {
             int color = "high".equals(level) ? 0xFFFF3B30 : "medium".equals(level) ? 0xFFFF9500 : 0xFFF5B800;
-            if (!showBubbleTip(head, dist, color, 4500) && appVisible) {
+            boolean shown = showBubbleTip(head, dist, color, 4500);
+            if (!shown && appVisible) {
                 // 前景使用 App 內的小球，無需懸浮權限。
                 StatusListener target = listener;
                 GuardianService active = instance;
@@ -809,13 +868,18 @@ public class GuardianService extends Service {
                         JSONObject event = new JSONObject(state.toString());
                         event.put("bubbleMeters", meters).put("bubbleName", name);
                         target.onStatus(event);
+                        shown = true;
                     } catch (Exception error) { Log.w(TAG, "小球顯示失敗", error); }
                 }
             }
-            if (vib) vibrate(ctx);
-            if (snd) playSound(ctx);
-            return 0;
+            if (shown) {
+                if (vib) vibrate(ctx);
+                if (snd) playSound(ctx);
+                return 0;
+            }
+            // 小球實際看不到（沒有懸浮權限且 App 在背景）：改發系統通知，不能只有聲音。
         }
+        // 鎖屏、螢幕關閉或小球看不到時，即使設定為「小球」也發系統通知。
         String channel = snd && vib ? CH_ALERT : vib ? CH_ALERT_V : snd ? CH_ALERT_S : CH_ALERT_Q;
         String title = head + "・" + dist, text = name, bigText = detail;
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, channel)
@@ -922,10 +986,50 @@ public class GuardianService extends Service {
         if (tts != null && ttsReady) {
             tts.setSpeechRate(1.0f); // TTS 初始化完成後才會生效，所以每次播報前設定
             Bundle p = new Bundle();
-            if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, "guardian-" + System.currentTimeMillis())
-                    == TextToSpeech.SUCCESS) return;
+            String id = "guardian-" + System.currentTimeMillis();
+            speakingId = id;
+            requestSpeechFocus();
+            if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, id) == TextToSpeech.SUCCESS) return;
+            releaseSpeechFocus(id);
         }
         android.widget.Toast.makeText(this, "無法播報，請檢查中文語音引擎", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    /** 播報前取得短暫音訊焦點，讓音樂等其他聲音暫時降低音量。 */
+    private void requestSpeechFocus() {
+        try {
+            if (audio == null) audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audio == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focusRequest == null) focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .build();
+                audio.requestAudioFocus(focusRequest);
+            } else {
+                audio.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (RuntimeException ignored) { /* 取不到焦點仍照常播報 */ }
+    }
+
+    /** 只有最後一句播完才歸還焦點（QUEUE_FLUSH 中斷的舊句子不歸還）。 */
+    private void releaseSpeechFocus(String id) {
+        if (id == null || !id.equals(speakingId)) return;
+        speakingId = null;
+        abandonSpeechFocus();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonSpeechFocus() {
+        try {
+            if (audio == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focusRequest != null) audio.abandonAudioFocusRequest(focusRequest);
+            } else {
+                audio.abandonAudioFocus(null);
+            }
+        } catch (RuntimeException ignored) { }
     }
 
     // ---------------------------------------------------------------- 狀態列與狀態回報
@@ -980,7 +1084,8 @@ public class GuardianService extends Service {
         JSONObject o = new JSONObject();
         try {
             o.put("running", true).put("mode", engine.getUserMode()).put("simulating", simRoute != null)
-                    .put("hotspots", engine.size()).put("lastAlert", lastAlertText).put("source", source);
+                    .put("hotspots", engine.size()).put("lastAlert", lastAlertText).put("source", source)
+                    .put("loadError", loadFailed && !fixedHotspots);
             if (phoneSimulation && clock != null) o.put("mockPaused", clock.paused).put("simSpeed", simSpeed)
                     .put("confirmedFixes", confirmedFixes).put("fusedFixes", fusedFixCount);
             if (simRoute != null && !simRoute.isEmpty()) {

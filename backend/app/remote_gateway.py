@@ -21,7 +21,7 @@ MAX_BODY = 256 * 1024
 MAX_RESPONSE = 4 * 1024 * 1024
 ORIGINS = {"http://localhost", "https://localhost", "capacitor://localhost"}
 GET_PATHS = re.compile(
-    r"api/(?:health|meta|hotspots/(?:near|top|areas|\d+/report)|"
+    r"api/(?:health|meta|admin/stats|hotspots/(?:near|top|areas|\d+/report)|"
     r"ai/(?:models|hotspots/\d+/causes|predictions/\d+)|geo/(?:search|route)|"
     r"weather/now)"
 )
@@ -34,7 +34,7 @@ MAX_SEARCH_IN_FLIGHT = 3
 
 
 def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
-                   transport=None, rate_limit: int = 360, web_root: Path | None = None,
+                   transport=None, rate_limit: int = 1800, web_root: Path | None = None,
                    android_update_root: Path | None = None) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", secret):
         raise ValueError("外出連線通行碼尚未設定")
@@ -98,8 +98,11 @@ def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
                 return Response(status_code=404)
             try:
                 data, content_type = website_asset(web_root, path, secret)
+                # Vite 產生的 assets/ 檔名含雜湊，內容不會變，可長期快取；index.html 仍每次重抓。
+                cache = ('public, max-age=31536000, immutable' if path.startswith('assets/')
+                         else 'no-store')
                 return Response(data, media_type=content_type, headers={
-                    'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+                    'Cache-Control': cache, 'Referrer-Policy': 'no-referrer',
                     'X-Content-Type-Options': 'nosniff'})
             except (OSError, ValueError):
                 return Response(status_code=404)

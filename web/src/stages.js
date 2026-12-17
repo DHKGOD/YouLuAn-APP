@@ -1,8 +1,12 @@
 // 第一段在設定半徑，後面兩段留出辨識與反應的空間，距離取最近 5 公尺。
+// 距離太短時後段會重疊（10 公尺時都變 5 公尺而永遠不播），自動減少段數。
+export const usableStages = (stages, radius) => radius < 20 ? 1 : radius < 40 ? Math.min(stages, 2) : stages
+
 export function stageAt(range, {stages, distanceMeters}) {
-  const limit = ratio => Math.round(distanceMeters * ratio / 5) * 5
-  if (stages === 3 && range <= limit(.25)) return 3
-  if (stages > 1 && range <= limit(stages === 2 ? .42 : .58)) return 2
+  const n = usableStages(stages, distanceMeters)
+  const limit = ratio => Math.max(10, Math.round(distanceMeters * ratio / 5) * 5)
+  if (n === 3 && range <= limit(.25)) return 3
+  if (n > 1 && range <= limit(n === 2 ? .42 : .58)) return 2
   return 1
 }
 

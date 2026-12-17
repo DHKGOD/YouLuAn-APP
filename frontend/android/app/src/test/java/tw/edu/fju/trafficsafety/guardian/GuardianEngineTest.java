@@ -71,13 +71,37 @@ public class GuardianEngineTest {
     }
 
     @Test
-    public void carUsesSameDistanceAsWalking() {
+    public void carAlertsEarlierThanWalking() {
         long t = 0;
         assertNull(e.onLocation(HLAT - 400 * M, HLON, 15, t += 1000));
-        assertNull(e.onLocation(HLAT - 200 * M, HLON, 15, t += 1000));
-        GuardianEngine.Alert a = e.onLocation(HLAT - 58 * M, HLON, 15, t += 1000);
+        assertNull(e.onLocation(HLAT - 200 * M, HLON, 15, t += 1000)); // 60 × 2.5 = 150 m 外
+        GuardianEngine.Alert a = e.onLocation(HLAT - 140 * M, HLON, 15, t += 1000);
         assertNotNull(a);
         assertEquals("car", a.mode);
+        assertEquals(150, e.radiusFor("car"));
+        assertEquals(96, e.radiusFor("bike"));
+        assertEquals(60, e.radiusFor("foot"));
+        e.setAlertMeters(100);
+        assertEquals(250, e.radiusFor("car")); // 100 × 2.5，上限 280
+    }
+
+    @Test
+    public void resetAlertsAllowsImmediateRepeat() {
+        long t = 0;
+        assertNotNull(e.onLocation(HLAT - 50 * M, HLON, 1.2, t += 1000));
+        assertNull(e.onLocation(HLAT - 40 * M, HLON, 1.2, t += 1000));
+        e.resetAlerts();
+        assertNotNull(e.onLocation(HLAT - 50 * M, HLON, 1.2, t += 1000));
+    }
+
+    @Test
+    public void shortDistanceUsesFewerStages() {
+        assertEquals(1, GuardianEngine.usableStages(3, 10));
+        assertEquals(2, GuardianEngine.usableStages(3, 30));
+        assertEquals(3, GuardianEngine.usableStages(3, 60));
+        e.setStages(3);
+        e.setAlertMeters(10);
+        assertNotNull(e.onGps(HLAT - 9 * M, HLON, 1, 1000, 4, 0, h -> true)); // 10 m 時仍會提醒一次
     }
 
     @Test
@@ -103,9 +127,9 @@ public class GuardianEngineTest {
         assertNull(e.onLocation(HLAT - 11*M, HLON, 1, 1000));
         assertNotNull(e.onLocation(HLAT - 9*M, HLON, 1, 2000));
         setUp();
-        e.setAlertMeters(200);
-        assertNull(e.onLocation(HLAT - 101*M, HLON, 12, 3000));
-        assertNotNull(e.onLocation(HLAT - 99*M, HLON, 12, 4000));
+        e.setAlertMeters(200); // 上限 100 m（步行基準）
+        assertNull(e.onLocation(HLAT - 101*M, HLON, 1, 3000));
+        assertNotNull(e.onLocation(HLAT - 99*M, HLON, 1, 4000));
         setUp();
         e.setAlertMeters(25);
         assertNull(e.onLocation(HLAT - 38*M, HLON, 1, 5000));

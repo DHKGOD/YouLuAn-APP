@@ -1,6 +1,8 @@
 """AI：肇因情境預測。模型由 ai/train_cause_model.py 訓練並登記在 model_version；每次預測寫入 prediction（可回查模型版本）。"""
 from __future__ import annotations
 
+import logging
+
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -14,6 +16,7 @@ from ..config import ROOT
 from ..db import db
 from ..filters import Period, Weather
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/ai", tags=["AI"])
 
 ACTIVE_TASK = "cause_scenario"
@@ -112,10 +115,16 @@ def predict_causes(hotspot_id: int, weather: Weather = Weather.all, period: Peri
         preds = [{"cause": c_, "probability": round(float(p), 4), "tip": TIPS.get(c_, "")} for c_, p in ranked]
         meta = m["meta"]
         scenario = {"weather": weather.value, "period": period.value, "vehicle": vehicle, "age": age}
-        pid = c.execute("""INSERT INTO prediction (model_version_id, hotspot_id, input, output)
-                           VALUES (%s, %s, %s, %s) RETURNING id""",
-                        (meta["id"], hotspot_id, Jsonb({"scenario": scenario, "features": row}),
-                         Jsonb({"top": preds}))).fetchone()["id"]
+        pid = None
+        try:
+            # 唯讀資料庫帳號（例如借用主機）不能寫入紀錄，預測結果仍照常回傳。
+            with c.transaction():
+                pid = c.execute("""INSERT INTO prediction (model_version_id, hotspot_id, input, output)
+                                   VALUES (%s, %s, %s, %s) RETURNING id""",
+                                (meta["id"], hotspot_id, Jsonb({"scenario": scenario, "features": row}),
+                                 Jsonb({"top": preds}))).fetchone()["id"]
+        except Exception as error:  # noqa: BLE001
+            logger.warning("無法記錄 AI 預測（資料庫可能為唯讀）：%s", error)
     return {
         "prediction_id": pid,
         "scenario": scenario | {"label": f"{'雨天' if w == '雨' else '晴天'}・{hour_band(hour)[:2]}・{VEHICLE_LABEL[vehicle]}・{AGE_LABEL[age]}"},

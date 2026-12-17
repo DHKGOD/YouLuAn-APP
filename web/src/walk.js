@@ -1,4 +1,11 @@
-import voiceClips from './data/voice-tw.json'
+// 語音檔約 500 KB，改成第一次需要時才載入，首頁不必等它下載。
+let voiceClips = null, voiceLoading = null
+function loadVoiceClips() {
+  voiceLoading ??= import('./data/voice-tw.json')
+    .then(module => (voiceClips = module.default))
+    .catch(() => { voiceLoading = null; return null })
+  return voiceLoading
+}
 import { startZone, advance } from './stages.js'
 // 模擬行走：藍點沿目前路線移動，接近危險路口時「語音＋提示音＋紅框」提醒
 // （平板常沒有 GPS 與震動，所以用模擬位置與畫面、聲音提醒）
@@ -45,7 +52,17 @@ function positionAt(points, cum, d) {
 }
 
 let audioCtx
+// iPhone 靜音鍵會讓 Web Audio 沒聲音；Safari 16.4+ 可改成播放類別，提醒照常發聲。
+function usePlaybackSession() {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'
+  } catch {
+    /* 舊版瀏覽器沒有 audioSession */
+  }
+}
 export function prepareAlertSound() {
+  usePlaybackSession()
+  loadVoiceClips()
   try {
     audioCtx ??= new (window.AudioContext || window.webkitAudioContext)()
     audioCtx.resume().catch(() => {})
@@ -53,6 +70,15 @@ export function prepareAlertSound() {
     /* 畫面提醒不依賴音效裝置。 */
   }
 }
+// 鎖屏回來後 iOS 會把音效通道設成 suspended／interrupted，需要下一次觸碰才能恢復。
+function rearmAudio() {
+  if (audioCtx && audioCtx.state !== 'running') {
+    usePlaybackSession()
+    audioCtx.resume().catch(() => {})
+  }
+}
+document.addEventListener('pointerdown', rearmAudio, { capture: true, passive: true })
+document.addEventListener('touchend', rearmAudio, { capture: true, passive: true })
 
 // 定位回呼沒有點擊手勢，改用點擊時已啟用的音效通道，語音和提示音共用。
 let announcement, generation = 0
@@ -67,10 +93,11 @@ export async function playVoice(key, text, delay = 0) {
   const id = generation
   try {
     prepareAlertSound()
-    if (!audioCtx || !voiceClips[key]) throw Error()
+    const clips = voiceClips || await loadVoiceClips()
+    if (!audioCtx || !clips?.[key]) throw Error()
     if (audioCtx.state !== 'running') await audioCtx.resume()
     if (!decoded.has(key)) {
-      const bytes = Uint8Array.from(atob(voiceClips[key]), ch => ch.charCodeAt(0))
+      const bytes = Uint8Array.from(atob(clips[key]), ch => ch.charCodeAt(0))
       decoded.set(key, await audioCtx.decodeAudioData(bytes.buffer))
     }
     if (id !== generation || document.hidden) return
@@ -84,8 +111,31 @@ export async function playVoice(key, text, delay = 0) {
   }
 }
 export function sayDistance(range, sound) {
-  const m = Math.min(100, Math.max(5, Math.round(range / 5) * 5))
-  playVoice(range < 5 ? 'near' : m, range < 5 ? '注意，接近危險路口' : `前方${m}公尺，危險路口`, sound ? .4 : 0)
+  const m = Math.max(5, Math.round(range / 5) * 5)
+  // 預錄語音只到 100 公尺；騎車／開車放大距離後超過時改播「注意，接近危險路口」，不報錯誤距離。
+  const key = range < 5 || m > 100 ? 'near' : m
+  playVoice(key, range < 5 ? '注意，接近危險路口' : `前方${m}公尺，危險路口`, sound ? .4 : 0)
+}
+
+/** 通過路口：輕柔的單音，取代突兀的「通過」語音。 */
+export function playPassTone() {
+  try {
+    audioCtx ??= new (window.AudioContext || window.webkitAudioContext)()
+    const t0 = audioCtx.currentTime
+    const o = audioCtx.createOscillator()
+    const g = audioCtx.createGain()
+    o.type = 'sine'
+    o.frequency.setValueAtTime(740, t0)
+    o.frequency.exponentialRampToValueAtTime(520, t0 + 0.25)
+    g.gain.setValueAtTime(0.0001, t0)
+    g.gain.exponentialRampToValueAtTime(0.12, t0 + 0.03)
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3)
+    o.connect(g).connect(audioCtx.destination)
+    o.start(t0)
+    o.stop(t0 + 0.32)
+  } catch {
+    /* 沒有音效裝置 */
+  }
 }
 window.addEventListener('alert-prefs', ({detail}) => {
   if (!detail.voice || detail.style === 'none') stopVoice()

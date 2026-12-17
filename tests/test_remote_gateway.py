@@ -28,7 +28,7 @@ def gateway():
 
 @pytest.mark.parametrize("path", [
     "/api/reports", "/docs", "/.env", "/wrong/api/reports", "/錯誤/api/reports",
-    f"/{KEY}/api/admin/stats", f"/{KEY}/api/reports", f"/{KEY}/openapi.json", f"/{KEY}/../docs",
+    f"/{KEY}/api/reports", f"/{KEY}/openapi.json", f"/{KEY}/../docs",
 ])
 def test_private_or_unauthenticated_paths_never_reach_backend(gateway, path):
     client, requests = gateway
@@ -172,3 +172,9 @@ def test_gateway_cannot_become_an_arbitrary_remote_proxy():
             create_gateway(KEY, target)
     with pytest.raises(ValueError):
         create_gateway("short")
+
+
+def test_admin_stats_is_forwarded_for_database_page(gateway):
+    client, requests = gateway
+    assert client.get(f"/{KEY}/api/admin/stats").status_code == 200
+    assert requests[0].url.path == "/api/admin/stats"

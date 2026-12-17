@@ -79,7 +79,7 @@ export async function walkAlert(h, meters, tip) {
       id: h.id,
       name: h.name,
       level: h.level,
-      meters: Math.round(meters / 10) * 10,
+      meters: Math.max(5, Math.round(meters / 5) * 5), // 和背景守護一致：取最近 5 公尺
       accidents: h.filtered_count ?? h.accident_count ?? 0,
       tip,
     })

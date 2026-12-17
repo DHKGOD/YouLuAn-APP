@@ -444,10 +444,14 @@ export function mapView({ openReport, startWalk }) {
   }
 
   /* 載入沿途危險路口 */
+  let listFor // 目前清單對應的路線（探索模式為 null）
   async function load() {
     renderHeader()
     const my = ++loadSeq
-    $('.hs-list', page).innerHTML = skeletonList(5)
+    const listEl = $('.hs-list', page)
+    // 平移地圖時保留舊清單並調淡，只有第一次或換路線才顯示骨架，避免整片閃爍。
+    if (hotspots.length && listFor === (state.route || null)) listEl.style.opacity = '.55'
+    else listEl.innerHTML = skeletonList(5)
     try {
       const r = state.route
       let res
@@ -496,9 +500,12 @@ export function mapView({ openReport, startWalk }) {
       renderList()
       drawHotspots()
 
+      listFor = state.route || null
+      listEl.style.opacity = ''
       setConn(true)
     } catch (e) {
       if (my !== loadSeq) return
+      listEl.style.opacity = ''
       setConn(false)
       $('.hs-list', page).innerHTML = emptyState(
         'wifi',
@@ -922,7 +929,11 @@ export function mapView({ openReport, startWalk }) {
           } })
         }
       }
-      $('.g-sub', page).textContent = g.nearest
+      const noData = !g.simulating && (g.loadError || g.hotspots === 0) && Number.isFinite(g.lat)
+      $('.g-sub', page).classList.toggle('c-red', !!noData)
+      $('.g-sub', page).textContent = noData
+        ? (g.loadError ? '⚠ 路口資料下載失敗，請檢查網路或伺服器' : '⚠ 尚未取得附近路口資料，請檢查網路')
+        : g.nearest
         ? `最近：${g.nearest}・${fmt.dist(g.nearestM)}`
         : g.simulating
         ? '展示模擬中'

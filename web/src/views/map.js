@@ -473,10 +473,14 @@ export function mapView({ openReport, startWalk }) {
   }
 
   /* 載入沿途危險路口 */
+  let listFor // 目前清單對應的路線（探索模式為 null）
   async function load() {
     renderHeader()
     const my = ++loadSeq
-    $('.hs-list', page).innerHTML = skeletonList(5)
+    const listEl = $('.hs-list', page)
+    // 平移地圖時保留舊清單並調淡，只有第一次或換路線才顯示骨架，避免整片閃爍。
+    if (hotspots.length && listFor === (state.route || null)) listEl.style.opacity = '.55'
+    else listEl.innerHTML = skeletonList(5)
     try {
       const r = state.route
       let res
@@ -525,9 +529,12 @@ export function mapView({ openReport, startWalk }) {
       drawHotspots()
       if (navigating) webGuardian?.recheck()
 
+      listFor = state.route || null
+      listEl.style.opacity = ''
       setConn(true)
     } catch (e) {
       if (my !== loadSeq) return
+      listEl.style.opacity = ''
       setConn(false)
       $('.hs-list', page).innerHTML = emptyState(
         'wifi',
