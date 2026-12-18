@@ -74,6 +74,9 @@ public class GuardianEngine {
     }
 
     public static final int MAX_RADIUS = 280;
+    public static final int MAX_LEAD_RADIUS = 360;
+    /** 語音啟動延遲＋語句播報時間補償秒數（配合 1.22x 語速，確保在進入路口前播完）。 */
+    public static final double SPEECH_LEAD_SECONDS = 2.4;
     private int currentRadius = 60;
 
     /** 交通方式的距離倍率：速度越快越早提醒。 */
@@ -81,9 +84,20 @@ public class GuardianEngine {
         return "bike".equals(mode) ? 1.6 : ("car".equals(mode) || "transit".equals(mode)) ? 2.5 : 1.0;
     }
 
+    /** 依移動速度計算語音提前補償距離（低速步行不額外膨脹半徑；騎車／行車／高倍速模擬線性補償）。 */
+    public static double leadMeters(double speed) {
+        if (!(speed > 1.5)) return 0.0;
+        return Math.min(180.0, (speed - 1.2) * SPEECH_LEAD_SECONDS);
+    }
+
     /** 實際提醒半徑：設定距離 × 交通方式倍率，最多 280 公尺。 */
     public synchronized int radiusFor(String mode) {
         return (int) Math.min(MAX_RADIUS, Math.round(alertMeters * modeFactor(mode)));
+    }
+
+    /** 含速度提前補償的有效提醒半徑（確保語音在抵達路口前完整播完）。 */
+    public synchronized int effectiveRadius(String mode, double speed) {
+        return (int) Math.min(MAX_LEAD_RADIUS, radiusFor(mode) + Math.round(leadMeters(speed)));
     }
 
     // 距離太短時後段會和前段重疊（10 公尺時都變成 5 公尺而永遠不會播），因此自動減少段數。
@@ -92,32 +106,38 @@ public class GuardianEngine {
     }
 
     private int stageAt(double distance, double radius) {
+        return stageAt(distance, radius, 0);
+    }
+
+    private int stageAt(double distance, double radius, double speed) {
         int n = usableStages(stages, radius);
-        if (n == 3 && distance <= Math.max(10, Math.round(radius * .25 / 5) * 5)) return 3;
-        if (n > 1 && distance <= Math.max(10, Math.round(radius * (n == 2 ? .42 : .58) / 5) * 5)) return 2;
+        double lead = leadMeters(speed);
+        if (n == 3 && distance <= Math.max(10, Math.round(radius * .25 / 5) * 5) + lead) return 3;
+        if (n > 1 && distance <= Math.max(10, Math.round(radius * (n == 2 ? .42 : .58) / 5) * 5) + lead) return 2;
         return 1;
     }
 
-    // 先到達路口附近，沿原接近方向越過路口，再用兩筆定位確認已離開。
+    // 先到達路口附近，沿原接近方向越過路口後即刻觸發「通過」（高速/模擬 1 筆、低速防抖 2 筆，不被冷卻延誤）。
     private Alert followUp(double lat, double lon, double accuracy, double speed, long now,
-                           java.util.function.Predicate<Hotspot> allowed) {
+                           java.util.function.Predicate<Hotspot> allowed, boolean passOnly) {
         if (current == null || now <= lastSample) return null;
         long gap = now - lastSample;
         lastSample = now;
         double x = (current.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
         double y = (current.lat - lat) * 111320;
         double range = Math.hypot(x, y);
-        if (range > currentRadius + 60 || !allowed.test(current) || gap > 15000) {
+        if (range > currentRadius + Math.round(leadMeters(speed)) + 60 || !allowed.test(current) || gap > 15000) {
             current = null;
             return null;
         }
         if (accuracy > 20) { exitSamples = 0; return null; }
         minRange = Math.min(minRange, range);
-        boolean behind = x * startX + y * startY < -Math.max(10, accuracy);
-        boolean away = range - minRange >= Math.max(10, accuracy * 1.3);
+        double passMargin = speed > 2.2 ? Math.max(4.0, accuracy * 0.8) : Math.max(5.0, accuracy);
+        boolean behind = x * startX + y * startY < -passMargin;
+        boolean away = range - minRange >= passMargin;
         exitSamples = minRange <= 18 && behind && away ? exitSamples + 1 : 0;
-        if (now - lastGpsAlert < 3500) return null;
-        if (exitSamples >= 2) {
+        int requiredExitSamples = speed > 2.2 ? 1 : 2;
+        if (exitSamples >= requiredExitSamples) {
             // 密集路口：前方緊接著還有危險路口時先不說「通過」，直接接續下一個，離開整個區塊才播報。
             Hotspot next = denseNext(lat, lon, allowed);
             if (next != null) {
@@ -129,7 +149,7 @@ public class GuardianEngine {
                     minRange = Math.hypot(nx, ny);
                     startX = nx / Math.max(1, minRange);
                     startY = ny / Math.max(1, minRange);
-                    nextStage = stageAt(minRange, currentRadius) + 1;
+                    nextStage = stageAt(minRange, currentRadius, speed) + 1;
                     exitSamples = 0;
                 } else {
                     current = null; // 下一筆定位由 check() 正常提醒下一個路口
@@ -141,8 +161,9 @@ public class GuardianEngine {
             current = null;
             return pass;
         }
-        int stage = stageAt(range, currentRadius);
-        if (stage < nextStage || behind || range > minRange + 1 || range < Math.max(6, speed * 1.6)
+        if (passOnly || now - lastGpsAlert < 3000) return null;
+        int stage = stageAt(range, currentRadius, speed);
+        if (stage < nextStage || behind || range > minRange + 1 || range < Math.max(6, speed * 1.8)
                 || range < accuracy || x * dx + y * dy <= 0) return null;
         nextStage = stage + 1;
         return new Alert(current, range, effectiveMode(speed));
@@ -317,12 +338,14 @@ public class GuardianEngine {
             dx = Math.sin(Math.toRadians(bearing));
             dy = Math.cos(Math.toRadians(bearing));
         }
-        // 只擋短時間連跳與原地漂移，不要求走過整條街才提醒下一個路口。
+        // 只擋短時間連跳與原地漂移，不要求走過整條街才提醒下一個路口；但「通過」不受冷卻阻擋。
         boolean blocked = lastGpsAlert >= 0 && (now - lastGpsAlert < 3000 ||
                 distance(lat, lon, alertLat, alertLon) < Math.max(8, Math.min(20, accuracy * 1.5)));
         if (blocked) {
-            if (current != null && accuracy <= 20)
-                minRange = Math.min(minRange, distance(lat, lon, current.lat, current.lon));
+            if (current != null) {
+                Alert passCheck = followUp(lat, lon, accuracy, speed, now, allowed, true);
+                if (passCheck != null && passCheck.passed) return passCheck;
+            }
             return null;
         }
         Alert alert = check(lat, lon, speed, now, h -> {
@@ -334,7 +357,7 @@ public class GuardianEngine {
             return ahead > 0 && lateral <= Math.min(24, 13 + accuracy * 0.5 + ahead * 0.04);
         });
         if (alert == null) {
-            alert = followUp(lat, lon, accuracy, speed, now, allowed);
+            alert = followUp(lat, lon, accuracy, speed, now, allowed, false);
             if (alert == null || alert.passed) return alert;
         } else {
             current = alert.hotspot;
@@ -342,7 +365,7 @@ public class GuardianEngine {
             startX = (current.lon - lon) * scale / Math.max(1, minRange);
             startY = (current.lat - lat) * 111320 / Math.max(1, minRange);
             currentRadius = radiusFor(alert.mode);
-            nextStage = stageAt(minRange, currentRadius) + 1;
+            nextStage = stageAt(minRange, currentRadius, speed) + 1;
             lastSample = now;
             exitSamples = 0;
         }
@@ -363,7 +386,7 @@ public class GuardianEngine {
         });
         String mode = effectiveMode(speed);
         if ("transit".equals(mode)) return null;
-        double radius = radiusFor(mode);
+        double radius = effectiveRadius(mode, speed);
         Alert best = null;
         for (Hotspot hotspot : hotspots) {
             double distanceM = distance(lat, lon, hotspot.lat, hotspot.lon);

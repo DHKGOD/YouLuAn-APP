@@ -184,11 +184,13 @@ public class EscortBubble {
 
     /** 回到本 App 時先藏起來（App 自己的畫面已有完整資訊），離開 App 再出現。 */
     public void setHidden(boolean hidden) {
-        main.post(() -> {
+        Runnable action = () -> {
             hiddenByApp = hidden;
             if (hidden) removeTip();
             if (view != null) view.setVisibility(hidden ? android.view.View.GONE : android.view.View.VISIBLE);
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run();
+        else main.post(action);
     }
 
     private volatile boolean hiddenByApp;
@@ -243,16 +245,21 @@ public class EscortBubble {
     }
 
     public void remove() {
-        main.post(() -> {
+        Runnable action = () -> {
+            main.removeCallbacksAndMessages(null);
             removeTip();
-            if (pulse != null) pulse.cancel();
-            if (calm != null) main.removeCallbacks(calm);
+            if (pulse != null) {
+                pulse.cancel();
+                pulse = null;
+            }
             calm = null;
             if (view != null) {
                 try { wm.removeViewImmediate(view); } catch (Exception ignored) { }
                 view = null;
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run();
+        else main.post(action);
     }
 
     private static int colorOf(String level) {

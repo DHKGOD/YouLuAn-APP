@@ -6,7 +6,7 @@ function loadVoiceClips() {
     .catch(() => { voiceLoading = null; return null })
   return voiceLoading
 }
-import { startZone, advance } from './stages.js'
+import { startZone, advance, leadMeters } from './stages.js'
 // 模擬行走：藍點沿目前路線移動，接近危險路口時「語音＋提示音＋紅框」提醒
 // （平板常沒有 GPS 與震動，所以用模擬位置與畫面、聲音提醒）
 import { App as CapApp } from '@capacitor/app'
@@ -102,8 +102,12 @@ export async function playVoice(key, text, delay = 0) {
     }
     if (id !== generation || document.hidden) return
     const source = audioCtx.createBufferSource()
+    const gain = audioCtx.createGain()
+    const volPct = alertPrefs().voiceVolume ?? 100
+    gain.gain.value = Math.max(0.2, Math.min(1.0, volPct / 100))
     source.buffer = decoded.get(key)
-    source.connect(audioCtx.destination)
+    source.playbackRate.value = 1.15
+    source.connect(gain).connect(audioCtx.destination)
     announcement = source
     source.start(audioCtx.currentTime + delay)
   } catch {
@@ -438,8 +442,9 @@ export function startWalk({
           ? `下一個危險路口：${ahead.name}（${fmt.dist(Math.max(0, ahead.along_m - dist))}）`
           : `沒有更多危險路口・剩 ${fmt.dist(total - dist)}`
         // 加速時也比對這一格移動經過的路口，避免跨過才檢查。
+        const currentMps = (transport.kmh / 3.6) * speed
         const danger = orderedHotspots.find((road) => road.along_m >= previousDist - 10
-          && road.along_m <= dist + prefs.distanceMeters
+          && road.along_m <= dist + prefs.distanceMeters + leadMeters(currentMps)
           && !alerted.has(road.id) && levelPasses(road.level, prefs))
         const now = performance.now()
         if (zone && !levelPasses(zone.road.level, prefs)) zone = null
@@ -449,7 +454,7 @@ export function startWalk({
               alerted.add(other.id)
           }
           const range = Math.max(0, danger.along_m - dist)
-          zone = startZone(danger, range, now, prefs)
+          zone = startZone(danger, range, now, prefs, 0, 0, currentMps)
           lastWarning = now
           showAlert(danger, range)
         } else if (zone) {

@@ -124,9 +124,20 @@ export async function setRouteFilter(routeIds) {
   return Native.setRouteFilter({routeIds})
 }
 
-export async function stopGuardian() {
+export async function stopGuardian({ force = false } = {}) {
   if (!isNative()) return
-  updateGuardianState(await Native.stop())
+  updateGuardianState(await Native.stop({ force }))
+}
+
+/** 透過原生導航通道播報（套用 AudioFocus Ducking、1.22x 語速、設定音量與 QUEUE_FLUSH）。 */
+export async function nativeSpeak(text, volume) {
+  if (!isNative() || !text) return false
+  try {
+    await Native.speak({ text, ...(Number.isFinite(volume) ? { volume } : {}) })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** App 內模擬行走接近危險路口：跳出系統通知＋小球＋震動（網頁版沒有，略過）。 */

@@ -307,4 +307,92 @@ public class GuardianEngineTest {
         assertEquals(90f, fwdEnd, 2f);
         assertEquals(270f, revMid, 2f);
     }
+
+    @Test public void leadTimeCompensationEnsuresSpeechFinishesBeforeIntersectionAcrossSpeeds() {
+        // 量化驗證：1x 步行、2x、4x 模擬與騎車勻速移動（250ms tick），每段預警都在進路口前播完，且「通過」剛過路口即刻觸發
+        double[] speeds = new double[]{1.4, 2.8, 5.6, 6.0};
+        for (double spd : speeds) {
+            GuardianEngine sim = new GuardianEngine();
+            sim.setAlertMeters(60);
+            sim.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1, "中正路 / 思源路", HLAT, HLON, "high", 20)));
+            long t = 0;
+            double distBefore = 260.0; // 起點距路口 260 公尺
+            double warnedAt = -1;
+            double passedAt = Double.NaN;
+            while (distBefore >= -40.0) {
+                t += 250;
+                distBefore -= spd * 0.25;
+                GuardianEngine.Alert a = sim.onGps(HLAT - distBefore * M, HLON, spd, t, 5, 0, h -> true);
+                if (a != null && !a.passed && warnedAt < 0) warnedAt = distBefore;
+                if (a != null && a.passed && Double.isNaN(passedAt)) {
+                    passedAt = -distBefore; // 超過路口中心的距離（正值）
+                    break;
+                }
+            }
+            assertTrue("speed=" + spd + " 必須提前觸發預警", warnedAt > 0);
+            // 剩餘抵達時間必須大於語音播報時間（2.4 秒），保證進入路口前已播完
+            assertTrue("speed=" + spd + " warnedAt=" + warnedAt + " 必須在進路口前播完",
+                    warnedAt / spd >= GuardianEngine.SPEECH_LEAD_SECONDS);
+            assertFalse("speed=" + spd + " 必須觸發通過", Double.isNaN(passedAt));
+            assertTrue("speed=" + spd + " passedAt=" + passedAt + " 通過必須在剛過路口 10 公尺內即刻觸發",
+                    passedAt >= 3.5 && passedAt <= 10.5);
+        }
+    }
+
+    @Test public void denseIntersectionsAt4xSpeedPassImmediatelyAfterLeavingZone() {
+        GuardianEngine sim = new GuardianEngine();
+        sim.setAlertMeters(60);
+        sim.setHotspots(Arrays.asList(
+                new GuardianEngine.Hotspot(1, "甲 / 乙", HLAT, HLON, "high", 15),
+                new GuardianEngine.Hotspot(2, "丙 / 丁", HLAT + 65 * M, HLON, "high", 15)));
+        double spd = 5.6; // 4x 步行
+        long t = 0;
+        double pos = -160.0; // 0 = 第一路口, 65 = 第二路口
+        int alerts = 0, passes = 0;
+        double passPos = Double.NaN;
+        while (pos <= 110.0) {
+            t += 250;
+            pos += spd * 0.25;
+            GuardianEngine.Alert a = sim.onGps(HLAT + pos * M, HLON, spd, t, 5, 0, h -> true);
+            if (a != null) {
+                if (a.passed) { passes++; passPos = pos; }
+                else alerts++;
+            }
+        }
+        assertTrue("兩個密集路口應觸發預警", alerts >= 1);
+        assertEquals("密集路口僅在離開整區後播報一次通過", 1, passes);
+        assertTrue("離開第二路口後應在 10 公尺內即刻通過，實際=" + (passPos - 65), passPos >= 68 && passPos <= 76);
+    }
+
+    @Test public void realGpsBackgroundGuardianFullLifecycleAndReset() {
+        // 模擬非模擬「全方位背景守候」真實 GPS 流程：下載熱點 → 持續背景定位 → 接近觸發預警 → 通過 → 停止重置
+        GuardianEngine bg = new GuardianEngine();
+        bg.setUserMode("auto");
+        bg.setAlertMeters(60);
+        bg.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(10, "幸福路 / 中港路", HLAT, HLON, "high", 30)));
+        long t = 10_000;
+        boolean warned = false, passed = false;
+        double d = 120.0;
+        while (d >= -25.0) {
+            t += 500; // 對應 LocationRequest 500ms
+            d -= 1.5 * 0.5;
+            GuardianEngine.Alert a = bg.onGps(HLAT - d * M, HLON, 1.5, t, 6.0, 0, h -> true);
+            if (a != null && !a.passed) warned = true;
+            if (a != null && a.passed) passed = true;
+        }
+        assertTrue("全方位背景守候真實定位應觸發預警", warned);
+        assertTrue("全方位背景守候通過路口應觸發通過", passed);
+        // 停止後重置：再次接近同一路口可重新觸發
+        bg.resetAlerts();
+        bg.resetDirection();
+        bg.onGps(HLAT - 47 * M, HLON, 1.5, t + 5000, 6.0, 0, h -> true);
+        assertNotNull(bg.onGps(HLAT - 40 * M, HLON, 1.5, t + 9500, 6.0, 0, h -> true));
+    }
+
+    @Test public void serviceTimingAndConciseVoiceConstants() {
+        assertEquals(250L, GuardianService.SIM_TICK_MS);
+        assertTrue(GuardianService.SPEECH_RATE >= 1.15f && GuardianService.SPEECH_RATE <= 1.3f);
+        assertEquals("前方60公尺危險路口", GuardianService.voiceText(59));
+        assertEquals("接近危險路口", GuardianService.voiceText(4));
+    }
 }

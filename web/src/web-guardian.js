@@ -1,4 +1,4 @@
-import { startZone, advance } from './stages.js'
+import { startZone, advance, leadMeters } from './stages.js'
 import { createFixFilter, createApproach, routeProgress } from './ride.js'
 import { api } from './api.js'
 import { alertPrefs, levelPasses } from './alerts.js'
@@ -46,7 +46,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     if (!location || Date.now() - location.timestamp > MAX_POSITION_AGE) return
     const basePrefs = alertPrefs()
     const nav = getNavigation()
-    const threshold = alertRadius(basePrefs.distanceMeters, travelMode(nav, location.speed))
+    const threshold = Math.min(360, alertRadius(basePrefs.distanceMeters, travelMode(nav, location.speed)) + Math.round(leadMeters(location.speed)))
     const prefs = { ...basePrefs, distanceMeters: threshold }
     const progress = nav && routeProgress([location.point.lat, location.point.lng], nav.route.points)
     const alongRoute = nav && !nav.nearby

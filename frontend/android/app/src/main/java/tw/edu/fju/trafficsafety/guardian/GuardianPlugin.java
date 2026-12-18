@@ -183,12 +183,14 @@ public class GuardianPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
+        boolean force = Boolean.TRUE.equals(call.getBoolean("force", false));
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             GuardianService s = GuardianService.instance;
-            if (s != null && s.stopPhoneSimulationIfActive()) {
+            if (!force && s != null && s.stopPhoneSimulationIfActive()) {
                 call.resolve(new JSObject().put("running", false).put("phoneRestore", "waiting"));
                 return;
             }
+            if (s != null) s.shutdownCompletely();
             getContext().stopService(new Intent(getContext(), GuardianService.class));
             call.resolve(new JSObject().put("running", false));
         });
@@ -279,6 +281,7 @@ public class GuardianPlugin extends Plugin {
                 .putInt("stages", call.getInt("stages", 1))
                 .putInt("distanceMeters", Math.max(10, Math.min(100, Math.round(call.getInt("distanceMeters", 60) / 10f) * 10)))
                 .putBoolean("voice", call.getBoolean("voice", true))
+                .putInt("voiceVolume", Math.max(20, Math.min(100, call.getInt("voiceVolume", 100))))
                 .putBoolean("passVoice", call.getBoolean("passVoice", true))
                 .putBoolean("sound", call.getBoolean("sound", true))
                 .putBoolean("vibrate", call.getBoolean("vibrate", true))
@@ -395,5 +398,132 @@ public class GuardianPlugin extends Plugin {
         JSObject r = new JSObject();
         r.put("overlay", android.provider.Settings.canDrawOverlays(getContext()));
         call.resolve(r);
+    }
+
+    private android.speech.tts.TextToSpeech previewTts;
+    private boolean previewTtsReady;
+    private android.media.AudioManager previewAudio;
+    private android.media.AudioFocusRequest previewFocusRequest;
+    private volatile String previewSpeakingId;
+    private String pendingPreviewText;
+    private Float pendingPreviewVol;
+
+    /** 前景試聽／模擬語音：統一使用導航音訊通道、AudioFocus Ducking、使用者設定音量與 1.22x 語速，立即打斷舊播報。 */
+    @PluginMethod
+    public void speak(PluginCall call) {
+        String text = call.getString("text", "");
+        if (text == null || text.trim().isEmpty()) {
+            call.resolve();
+            return;
+        }
+        Integer volPct = call.getInt("volume");
+        Float vol = volPct != null ? Math.max(20, Math.min(100, volPct)) / 100f : null;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            GuardianService s = GuardianService.instance;
+            if (s != null) {
+                s.speakNow(text, vol);
+                call.resolve();
+                return;
+            }
+            speakWithPreviewTts(text, vol != null ? vol : GuardianService.voiceVolume(getContext()));
+            call.resolve();
+        });
+    }
+
+    private void speakWithPreviewTts(String text, float volume) {
+        if (previewTts == null) {
+            pendingPreviewText = text;
+            pendingPreviewVol = volume;
+            previewTts = new android.speech.tts.TextToSpeech(getContext().getApplicationContext(), status -> {
+                if (previewTts == null) return;
+                if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                    int r = previewTts.setLanguage(java.util.Locale.TAIWAN);
+                    if (r < 0) r = previewTts.setLanguage(java.util.Locale.CHINESE);
+                    previewTtsReady = r >= 0;
+                    previewTts.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                    previewTts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                        @Override public void onStart(String id) { }
+                        @Override public void onDone(String id) { releasePreviewFocus(id); }
+                        @Override public void onError(String id) { releasePreviewFocus(id); }
+                        @Override public void onStop(String id, boolean interrupted) { releasePreviewFocus(id); }
+                    });
+                    if (pendingPreviewText != null && previewTtsReady) {
+                        String t = pendingPreviewText;
+                        float v = pendingPreviewVol != null ? pendingPreviewVol : GuardianService.voiceVolume(getContext());
+                        pendingPreviewText = null;
+                        pendingPreviewVol = null;
+                        dispatchPreviewSpeak(t, v);
+                    }
+                }
+            });
+            return;
+        }
+        if (previewTtsReady) dispatchPreviewSpeak(text, volume);
+        else {
+            pendingPreviewText = text;
+            pendingPreviewVol = volume;
+        }
+    }
+
+    private void dispatchPreviewSpeak(String text, float volume) {
+        if (previewTts == null || !previewTtsReady) return;
+        previewTts.setSpeechRate(GuardianService.SPEECH_RATE);
+        Bundle p = new Bundle();
+        p.putFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME, Math.max(0.2f, Math.min(1.0f, volume)));
+        String id = "preview-" + System.currentTimeMillis();
+        previewSpeakingId = id;
+        requestPreviewFocus();
+        if (previewTts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, p, id)
+                != android.speech.tts.TextToSpeech.SUCCESS) {
+            releasePreviewFocus(id);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestPreviewFocus() {
+        try {
+            if (previewAudio == null) previewAudio = (android.media.AudioManager) getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
+            if (previewAudio == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (previewFocusRequest == null) {
+                    previewFocusRequest = new android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                            .setAudioAttributes(new android.media.AudioAttributes.Builder()
+                                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                            .build();
+                }
+                previewAudio.requestAudioFocus(previewFocusRequest);
+            } else {
+                previewAudio.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void releasePreviewFocus(String id) {
+        if (id != null && !id.equals(previewSpeakingId)) return;
+        previewSpeakingId = null;
+        try {
+            if (previewAudio == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (previewFocusRequest != null) previewAudio.abandonAudioFocusRequest(previewFocusRequest);
+            } else {
+                previewAudio.abandonAudioFocus(null);
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (previewTts != null) {
+            previewTts.stop();
+            previewTts.shutdown();
+            previewTts = null;
+            previewTtsReady = false;
+        }
+        releasePreviewFocus(null);
+        super.handleOnDestroy();
     }
 }

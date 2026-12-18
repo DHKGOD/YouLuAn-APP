@@ -125,6 +125,16 @@ export function settingsView({ openAdmin, devWalk }) {
           <span class="cell-main"><span class="cell-title">語音播報</span></span>
           <input type="checkbox" class="ios-switch" data-sw="voice">
         </label>
+        <div class="cell distance-cell volume-cell" style="--sep-inset:58px">
+          <span class="cell-icon" style="background:var(--blue)">${icon('speaker')}</span>
+          <div class="cell-main">
+            <div class="distance-caption"><label for="alert-voice-volume">語音播報音量</label>
+              <span class="volume-actions"><output for="alert-voice-volume" class="pv-volume"></output>
+              <button type="button" class="voice-preview-btn" data-voice-test>試聽音量</button></span></div>
+            <input type="range" id="alert-voice-volume" min="20" max="100" step="10">
+            <div class="distance-limits" aria-hidden="true"><span>20%</span><span>100%（自動壓低背景音）</span></div>
+          </div>
+        </div>
         <label class="cell" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--green)">${icon('checkmark')}</span>
           <span class="cell-main"><span class="cell-title">通過路口播報「通過」</span></span>
@@ -315,6 +325,15 @@ export function settingsView({ openAdmin, devWalk }) {
   }
   distance.addEventListener('input', showDistance)
   distance.addEventListener('change', () => setAlertPrefs({ distanceMeters: distance.valueAsNumber }))
+  const voiceVol = $('#alert-voice-volume', p.el)
+  const voiceTestBtn = $('[data-voice-test]', p.el)
+  function showVoiceVolume() {
+    const label = voiceVol.value + '%'
+    $('.pv-volume', p.el).textContent = label
+    voiceVol.setAttribute('aria-valuetext', label)
+  }
+  voiceVol.addEventListener('input', showVoiceVolume)
+  voiceVol.addEventListener('change', () => setAlertPrefs({ voiceVolume: voiceVol.valueAsNumber }))
   function renderPrefs() {
     const pr = alertPrefs()
     for (const k of Object.keys(PREF_OPTS)) {
@@ -324,6 +343,12 @@ export function settingsView({ openAdmin, devWalk }) {
     for (const sw of p.el.querySelectorAll('[data-sw]')) sw.checked = !!pr[sw.dataset.sw]
     distance.value = pr.distanceMeters
     showDistance()
+    voiceVol.value = pr.voiceVolume ?? 100
+    showVoiceVolume()
+    const volOff = pr.style === 'none' || !pr.voice
+    voiceVol.disabled = volOff
+    if (voiceTestBtn) voiceTestBtn.disabled = volOff
+    voiceVol.closest('.volume-cell').style.opacity = volOff ? '.45' : ''
     for (const input of p.el.querySelectorAll('[data-sw], [data-gtest]')) input.disabled = pr.style === 'none'
     // 「通過」播報跟著語音播報：語音關閉時一起停用並調淡。
     const passSwitch = $('[data-sw="passVoice"]', p.el)
@@ -471,10 +496,9 @@ export function settingsView({ openAdmin, devWalk }) {
         return
       }
       if (kind === 'stop') {
-        await stopGuardian()
-        const message = guardianState.phoneRestore === 'waiting'
-          ? '模擬已停止，正在取得真實位置' : '已停止所有模擬與守護'
-        toast(message, { icon: 'stop', color: 'var(--gray)' })
+        emit('stop-all')
+        await stopGuardian({ force: true })
+        toast('已徹底停止所有模擬與守護', { icon: 'stop', color: 'var(--gray)' })
         return
       }
       if (kind === 'nav') await devWalk(1, true)
@@ -501,6 +525,12 @@ export function settingsView({ openAdmin, devWalk }) {
     if (e.target.closest('[data-emergency]')) openEmergency()
     const permission = e.target.closest('[data-permission]')?.dataset.permission
     if (permission) return managePermission(permission)
+    if (e.target.closest('[data-voice-test]')) {
+      const vol = voiceVol.valueAsNumber || alertPrefs().voiceVolume || 100
+      await setAlertPrefs({ voiceVolume: vol })
+      speak('前方60公尺危險路口', vol)
+      return
+    }
     if (e.target.closest('[data-gtest]')) {
       // 依設定一起播語音，讓使用者確認聽得到（語音走「媒體音量」，不是鈴聲音量）
       const pr = alertPrefs()

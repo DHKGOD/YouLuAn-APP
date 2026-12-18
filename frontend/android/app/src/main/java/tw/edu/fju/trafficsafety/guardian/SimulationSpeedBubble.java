@@ -42,7 +42,9 @@ final class SimulationSpeedBubble {
     }
 
     void hide() {
-        if (panel != null && panel.isAttachedToWindow()) wm.removeViewImmediate(panel);
+        if (panel != null) {
+            try { wm.removeViewImmediate(panel); } catch (Exception ignored) { }
+        }
         panel = null;
         header = null;
         expanded = false;

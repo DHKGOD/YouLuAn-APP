@@ -2,13 +2,26 @@
 // （平板常沒有 GPS 與震動，所以用模擬位置與畫面、聲音提醒）
 import { TextToSpeech } from '@capacitor-community/text-to-speech'
 import { isNative } from './api.js'
-import { controlSimulation, showSimulationInMaps, stopGuardian } from './guardian.js'
+import { controlSimulation, nativeSpeak, showSimulationInMaps, stopGuardian } from './guardian.js'
 import { alertPrefs, levelPasses } from './alerts.js'
 import { icon } from './icons.js'
 import { L, followPosition, walkerIcon } from './map-utils.js'
 import { $, LEVEL, el, esc, fmt, haptic, segmented, toastError } from './ui.js'
 
 const WALK_MPS = 1.25 // 一般步行速度（公尺/秒）
+export const SPEECH_RATE = 1.22
+export const SPEECH_LEAD_SECONDS = 2.4
+
+/** 依目前移動速度（含模擬倍速）計算語音提前補償距離，確保預警在進路口前播完。 */
+export function leadDistanceMeters(speedMps) {
+  if (!(speedMps > 0)) return 0
+  return Math.min(180, speedMps * SPEECH_LEAD_SECONDS)
+}
+
+/** 通過路口的判定距離：剛過完路口即刻播報「通過」，不拖到走遠才響。 */
+export function passDistanceMeters(speedMps) {
+  return Math.max(3, Math.min(8, speedMps > 0 ? speedMps * 0.6 : 4))
+}
 
 function cumulative(points) {
   const R = 6371000
@@ -58,22 +71,27 @@ function beep() {
   }
 }
 
-export async function speak(text) {
+export async function speak(text, overrideVolume) {
+  const pct = Number.isFinite(overrideVolume) ? overrideVolume : (alertPrefs().voiceVolume ?? 100)
+  const vol = Math.max(0.2, Math.min(1.0, pct / 100))
   try {
     if (isNative()) {
+      if (await nativeSpeak(text, Math.round(vol * 100))) return
       await TextToSpeech.stop().catch(() => {})
       await TextToSpeech.speak({
         text,
         lang: 'zh-TW',
-        rate: 1.0,
+        rate: SPEECH_RATE,
         pitch: 1.0,
-        volume: 1.0,
-        category: 'ambient',
+        volume: vol,
+        category: 'playback',
       })
     } else if ('speechSynthesis' in window) {
       speechSynthesis.cancel()
       const u = new SpeechSynthesisUtterance(text)
       u.lang = 'zh-TW'
+      u.rate = SPEECH_RATE
+      u.volume = vol
       speechSynthesis.speak(u)
     }
   } catch {
@@ -211,7 +229,7 @@ export function startWalk({
     // 和背景守護一致：取最近 5 公尺，語音「前方 N 公尺，危險路口」
     const m = Math.max(5, Math.round(h.__ahead / 5) * 5)
     if (!native && prefs.voice)
-      speak(h.__ahead < 5 ? '注意，接近危險路口' : `前方${m}公尺，危險路口`)
+      speak(h.__ahead < 5 ? '接近危險路口' : `前方${m}公尺危險路口`)
     frame?.remove()
     frame = document.body.appendChild(el('<div class="alert-frame"></div>'))
     const box = $('.walk-alert', panel)
@@ -285,7 +303,8 @@ export function startWalk({
         $('.walk-next', panel).textContent = `下一個危險路口：${ahead.name}（${fmt.dist(
           Math.max(0, gap)
         )}）`
-        if (gap <= prefs.distanceMeters && !alerted.has(ahead.id)) {
+        const triggerDist = prefs.distanceMeters + leadDistanceMeters(BASE_MPS * speed)
+        if (gap <= triggerDist && !alerted.has(ahead.id)) {
           alerted.add(ahead.id)
           if (levelPasses(ahead.level, prefs)) {
             for (const other of hotspots) {
@@ -302,7 +321,7 @@ export function startWalk({
       } else {
         $('.walk-next', panel).textContent = `沒有更多危險路口・剩 ${fmt.dist(total - dist)}`
       }
-      if (passing && dist > passing.along_m + 15) {
+      if (passing && dist >= passing.along_m + passDistanceMeters(BASE_MPS * speed)) {
         // 密集路口：前方緊接著還有危險路口就先不說「通過」，整區離開才說一次。
         const next = hotspots.find((h) => h.id !== passing.id && !sameJunction(h, passing)
           && levelPasses(h.level, prefs) && h.along_m > dist - 10 && h.along_m - dist <= prefs.distanceMeters + 30)

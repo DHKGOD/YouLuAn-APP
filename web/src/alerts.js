@@ -22,12 +22,18 @@ function distanceMeters(saved) {
   return Number.isFinite(value) ? Math.max(10, Math.min(100, Math.round(value / 10) * 10)) : 60
 }
 
+function voiceVolume(saved) {
+  const value = Number(saved.voiceVolume)
+  return Number.isFinite(value) ? Math.max(20, Math.min(100, Math.round(value / 10) * 10)) : 100
+}
+
 const DEFAULTS = {
   style: 'banner',
   level: 'low',
   distanceMeters: 60,
   stages: 1,
   voice: true,
+  voiceVolume: 100,
   passVoice: true,
   sound: true,
   vibrate: true,
@@ -36,7 +42,7 @@ const DEFAULTS = {
 export function alertPrefs() {
   try {
     const saved = JSON.parse(localStorage.getItem(ALERT_PREFS_KEY) || '{}') || {}
-    const prefs = { ...DEFAULTS, ...saved, distanceMeters: distanceMeters(saved) }
+    const prefs = { ...DEFAULTS, ...saved, distanceMeters: distanceMeters(saved), voiceVolume: voiceVolume(saved) }
     delete prefs.distance
     if (![1, 2, 3].includes(prefs.stages)) prefs.stages = 1
     if (!ALERT_STYLES.some(item => item.value === prefs.style)) prefs.style = DEFAULTS.style
@@ -49,6 +55,7 @@ export function alertPrefs() {
 export async function setAlertPrefs(patch) {
   const preferences = { ...alertPrefs(), ...patch }
   preferences.distanceMeters = distanceMeters(preferences)
+  preferences.voiceVolume = voiceVolume(preferences)
   try {
     localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify(preferences))
   } catch {

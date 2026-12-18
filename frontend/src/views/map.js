@@ -1176,6 +1176,13 @@ export function mapView({ openReport, startWalk }) {
 
   /* 訂閱全域事件 */
   on((type, payload) => {
+    if (type === 'stop-all') {
+      walk?.stop(false)
+      walk = null
+      if (navigating) setNavigating(false)
+      document.querySelectorAll('.risk-bubble, .alert-frame').forEach(node => node.remove())
+      return
+    }
     if (type === 'mode') {
       renderHeader()
       if (map) load()
