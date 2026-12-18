@@ -238,6 +238,7 @@ export function startWalk({
   let dist = 0
   let speed = [1, 4, 10, 30].includes(initialSpeed) ? initialSpeed : 4
   let playing = true
+  let reverse = false
   let last = performance.now()
   const alerted = new Set()
   let zone, lastWarning = -Infinity
@@ -258,6 +259,7 @@ export function startWalk({
             <div class="t-footnote c-2 walk-speed-value"></div>
             <div class="t-footnote c-2 walk-next">準備出發</div>
           </div>
+          <button class="fab" data-w="reverse" aria-label="倒退模擬" title="倒退模擬" style="border-radius:50%;width:44px;height:44px;background:var(--fill);font-weight:700">◀</button>
           <button class="fab" data-w="toggle" aria-label="暫停模擬" style="border-radius:50%;width:44px;height:44px;background:var(--fill)">${icon(
             'pause'
           )}</button>
@@ -334,6 +336,15 @@ export function startWalk({
   // 第一次互動時解鎖音效（瀏覽器規定要使用者觸發）
   if (prefs.sound || prefs.voice) prepareAlertSound()
 
+  function renderReverseButton() {
+    const button = $('[data-w="reverse"]', panel)
+    if (!button) return
+    button.style.background = reverse ? '#0284c7' : 'var(--fill)'
+    button.style.color = reverse ? '#fff' : ''
+    button.setAttribute('aria-pressed', String(reverse))
+    button.setAttribute('aria-label', reverse ? '切回前進' : '倒退模擬')
+  }
+
   function setPlaybackButton(label, symbol) {
     const button = $('[data-w="toggle"]', panel)
     button.innerHTML = icon(symbol)
@@ -391,7 +402,22 @@ export function startWalk({
     last = now
     if (playing) {
       const previousDist = dist
-      dist = Math.min(total, dist + (transport.kmh / 3.6) * speed * dt)
+      if (reverse) {
+        dist = Math.max(0, dist - (transport.kmh / 3.6) * speed * dt)
+        zone = null
+        lastWarning = -Infinity
+        for (const road of orderedHotspots) {
+          if (road.along_m >= dist - 20) alerted.delete(road.id)
+        }
+        if (dist <= 0) {
+          reverse = false
+          playing = false
+          renderReverseButton()
+          setPlaybackButton('繼續模擬', 'play')
+        }
+      } else {
+        dist = Math.min(total, dist + (transport.kmh / 3.6) * speed * dt)
+      }
       const pos = positionAt(ROUTE.points, cum, dist)
       if (dist < lineDistance) segment = 1
       if (dist < lineDistance || dist === total || (dist - lineDistance >= 1 && now - lineTime >= 100)) {
@@ -403,7 +429,9 @@ export function startWalk({
       updatePosition(pos)
       $('.walk-prog', panel).style.width = `${(dist / total) * 100}%`
       const ahead = orderedHotspots.find((road) => road.along_m >= dist - 10)
-      if (transport.routeMode === 'transit') {
+      if (reverse) {
+        $('.walk-next', panel).textContent = `倒退中・距離起點 ${fmt.dist(dist)}（切回前進會重新提醒）`
+      } else if (transport.routeMode === 'transit') {
         $('.walk-next', panel).textContent = `剩 ${fmt.dist(total - dist)}`
       } else {
         $('.walk-next', panel).textContent = ahead
@@ -466,12 +494,26 @@ export function startWalk({
     const modeButton = e.target.closest('[data-transport]')
     if (modeButton) return changeTransport(Number(modeButton.dataset.transport))
     const w = e.target.closest('[data-w]')?.dataset.w
+    if (w === 'reverse') {
+      reverse = !reverse
+      playing = true
+      zone = null
+      lastWarning = -Infinity
+      for (const road of orderedHotspots) {
+        if (road.along_m >= dist - 20) alerted.delete(road.id)
+      }
+      last = performance.now()
+      renderReverseButton()
+      setPlaybackButton('暫停模擬', 'pause')
+    }
     if (w === 'toggle') {
       if (dist >= total) {
         dist = 0
         alerted.clear()
         zone = null
         lastWarning = -Infinity
+        reverse = false
+        renderReverseButton()
         playing = true
       } else {
         playing = !playing

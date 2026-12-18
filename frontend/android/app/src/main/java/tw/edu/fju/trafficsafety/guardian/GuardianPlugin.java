@@ -150,12 +150,11 @@ public class GuardianPlugin extends Plugin {
         i.putExtra("mode", call.getString("mode", "auto"));
         i.putExtra("mockLocation", Boolean.TRUE.equals(call.getBoolean("mockLocation", false)));
         i.putExtra("source", call.getString("source", "guardian"));
+        if (call.getArray("simHotspots") != null) i.putExtra("simHotspots", call.getArray("simHotspots").toString());
+        if (call.getArray("simSkip") != null) i.putExtra("simSkip", call.getArray("simSkip").toString());
         if (call.getArray("simulate") != null) {
             i.putExtra("simulate", call.getArray("simulate").toString());
             i.putExtra("simSpeed", call.getDouble("simSpeed", 1.4));
-            // App 內模擬行走交給背景：同一組路線危險路口、已提醒過的編號
-            if (call.getArray("simHotspots") != null) i.putExtra("simHotspots", call.getArray("simHotspots").toString());
-            if (call.getArray("simSkip") != null) i.putExtra("simSkip", call.getArray("simSkip").toString());
         }
         android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
         java.util.concurrent.atomic.AtomicBoolean replied = new java.util.concurrent.atomic.AtomicBoolean();
@@ -218,8 +217,11 @@ public class GuardianPlugin extends Plugin {
     public void controlSimulation(PluginCall call) {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             GuardianService service = GuardianService.instance;
+            boolean reverse = call.getBoolean("reverse") != null
+                    ? Boolean.TRUE.equals(call.getBoolean("reverse"))
+                    : (service != null && service.isSimulationReversed());
             if (service == null || !service.controlSimulation(call.getDouble("speed", 0.0),
-                    Boolean.TRUE.equals(call.getBoolean("paused", false)))) {
+                    Boolean.TRUE.equals(call.getBoolean("paused", false)), reverse)) {
                 call.reject("手機模擬已停止，請重新開始");
                 return;
             }

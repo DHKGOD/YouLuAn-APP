@@ -2,6 +2,7 @@
 import { Capacitor } from '@capacitor/core'
 
 const SERVER_URL_KEY = 'serverUrl'
+export const FIXED_SERVER_URL = 'https://without-found-occurs-apparatus.trycloudflare.com/jNgMHa7u7nnOdk5cu3oDdBaNjL7QuXK7oXANGBCJ6U0'
 
 export const isNative = () => Capacitor.isNativePlatform()
 export function isIOSWebsite() {
@@ -18,24 +19,19 @@ export function websiteApiPath() {
   return /^\/[A-Za-z0-9_-]{40,128}$/.test(apiPath) ? apiPath : ''
 }
 
-/** 網頁版若由後端提供（http://IP:8000/），預設連同一個來源；App 版需要在設定頁輸入。 */
+/** App 版固定使用正式伺服器位址；網頁版優先連同來源網站。 */
 export function defaultServer() {
-  // 公開安裝檔不內建任何管理者位址，即使建置環境有設定也不採用。
-  if (isNative()) return ''
+  if (isNative()) return FIXED_SERVER_URL
   const path = websiteApiPath()
   if (path) return location.origin + path
   if (!isNative() && location.protocol.startsWith('http') && location.port !== '5173')
     return location.origin
-  return ''
+  return FIXED_SERVER_URL
 }
 
 export function getServer() {
-  if (websiteApiPath()) return defaultServer()
-  try {
-    return localStorage.getItem(SERVER_URL_KEY) || defaultServer()
-  } catch {
-    return defaultServer()
-  }
+  if (isNative() || websiteApiPath()) return defaultServer()
+  return defaultServer()
 }
 
 export function setServer(url) {

@@ -266,4 +266,45 @@ public class GuardianEngineTest {
         }
         assertEquals(1, passes);
     }
+
+    @Test public void simulationClockSupportsPauseReverseAndClamp() {
+        GuardianEngine.SimulationClock c = new GuardianEngine.SimulationClock();
+        c.change(1000, 5, false, false);
+        assertEquals(50, c.distance(11000), 0.001);
+        c.change(11000, 5, true, false);
+        assertEquals(50, c.distance(21000), 0.001);
+        c.change(21000, 5, false, true); // 倒退
+        assertEquals(20, c.distance(27000), 0.001);
+        assertEquals(0, c.distance(40000), 0.001); // 倒退到起點不為負
+    }
+
+    @Test public void reverseAndResetReplaysIntersectionAlert() {
+        long t = 0;
+        assertNotNull(fix(55, t += 5000));
+        assertNull(fix(25, t += 5000));
+        // 模擬倒退切回前進時清除冷卻與方向，再次接近同一路口必須重新提醒
+        e.resetAlerts();
+        e.resetDirection();
+        GuardianEngine.Alert replay = fix(50, t += 5000);
+        assertNotNull(replay);
+        assertEquals(1, replay.hotspot.id);
+        assertFalse(replay.passed);
+    }
+
+    @Test public void routeBearingFollowsRouteForwardAndReverseEvenWithDenseStart() {
+        double eastM = 1.0 / (111_000 * Math.cos(Math.toRadians(HLAT)));
+        // 起點包含一個只差 0.2 公尺的密集節點，確認不會因重疊點輸出 0° 正北
+        java.util.List<double[]> eastRoute = Arrays.asList(
+                new double[]{HLAT, HLON},
+                new double[]{HLAT, HLON + 0.2 * eastM},
+                new double[]{HLAT, HLON + 100 * eastM}
+        );
+        double[] cum = new double[]{0, 0.2, 100};
+        float fwdStart = GuardianEngine.routeBearing(eastRoute, cum, 0, false);
+        float fwdEnd = GuardianEngine.routeBearing(eastRoute, cum, 100, false);
+        float revMid = GuardianEngine.routeBearing(eastRoute, cum, 50, true);
+        assertEquals(90f, fwdStart, 2f);
+        assertEquals(90f, fwdEnd, 2f);
+        assertEquals(270f, revMid, 2f);
+    }
 }

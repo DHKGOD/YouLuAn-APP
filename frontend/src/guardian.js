@@ -110,9 +110,10 @@ export async function initGuardian() {
 }
 
 /** 開始守護。simulate 為路線座標時，服務會沿路線模擬移動（展示用，平板沒有 GPS 也能用）。 */
-export async function startGuardian({ simulate, simSpeed, mode, routeIds, mockLocation = false } = {}) {
+export async function startGuardian({ simulate, simSpeed, mode, routeIds, simHotspots, mockLocation = false } = {}) {
   if (!isNative()) throw new Error('背景守護需要安裝 Android App')
   const options = { routeIds, server: getServer(), mode: mode || 'auto' }
+  if (Array.isArray(simHotspots) && simHotspots.length) options.simHotspots = simHotspots
   if (simulate) Object.assign(options, { simulate, simSpeed: simSpeed || 6, mockLocation, source: mockLocation ? 'mock-navigation' : 'guardian' })
   const status = await Native.start(options)
   updateGuardianState({ source: options.source, ...status, simulating: !!simulate })
@@ -145,8 +146,8 @@ export async function walkAlert(h, meters, tip) {
   }
 }
 
-export function controlSimulation(speed, paused) {
-  return Native.controlSimulation({ speed, paused })
+export function controlSimulation(speed, paused, reverse = false) {
+  return Native.controlSimulation({ speed, paused, reverse })
 }
 
 /** 導航護航：打開 Google 地圖導航到 dest（{lat, lon}），mode：foot / bike / car。 */

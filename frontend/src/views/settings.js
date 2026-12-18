@@ -75,16 +75,10 @@ export function settingsView({ openAdmin, devWalk }) {
       <div class="section-header">伺服器</div>
       <div class="list">
         <div class="cell" style="--sep-inset:58px">
-          <span class="cell-icon" style="background:var(--blue)">${icon('server')}</span>
-          <input type="url" inputmode="url" class="srv" placeholder="向管理者取得的完整連線位址" value="${esc(
-            getServer()
-          )}" autocapitalize="off" autocorrect="off" spellcheck="false">
-        </div>
-        <div class="cell" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--green)">${icon('wifi')}</span>
           <span class="cell-main"><span class="server-status c-2">尚未測試</span></span>
         </div>
-        <button class="cell tappable" data-test style="justify-content:center;color:var(--blue);font-weight:600">測試連線並儲存</button>
+        <button class="cell tappable" data-test style="justify-content:center;color:var(--blue);font-weight:600">測試連線</button>
       </div>
     </div>
 
@@ -133,8 +127,7 @@ export function settingsView({ openAdmin, devWalk }) {
         </label>
         <label class="cell" style="--sep-inset:58px">
           <span class="cell-icon" style="background:var(--green)">${icon('checkmark')}</span>
-          <span class="cell-main"><span class="cell-title">通過路口播報「通過」</span>
-            <span class="cell-sub">離開危險路段後播報「通過」，密集路口會等全部通過再播</span></span>
+          <span class="cell-main"><span class="cell-title">通過路口播報「通過」</span></span>
           <input type="checkbox" class="ios-switch" data-sw="passVoice">
         </label>
         <label class="cell" style="--sep-inset:58px">
@@ -211,10 +204,6 @@ export function settingsView({ openAdmin, devWalk }) {
           <span class="cell-main"><span class="cell-title">檢查更新</span></span>
           <span class="chev">${icon('chevronRight')}</span>
         </button>
-        <button class="cell tappable" data-update-history>
-          <span class="cell-main"><span class="cell-title">查看更新紀錄</span></span>
-          <span class="chev">${icon('chevronRight')}</span>
-        </button>
       </div>
       <div class="section-footer update-status" role="status"></div>
     </div>` : ''}
@@ -257,27 +246,23 @@ export function settingsView({ openAdmin, devWalk }) {
   )
 
   const status = $('.server-status', p.el)
-  async function test(save) {
-    const url = $('.srv', p.el).value
+  async function test(manual) {
+    const url = getServer()
     status.innerHTML = '測試中…'
     try {
       const h = await testServer(url)
       status.innerHTML = `<span class="live-dot"></span><span style="color:var(--green)">已連線</span><span class="c-2">・資料庫 ${
         h.database.ok ? '正常' : '異常'
       }${Number.isFinite(h.database.latency_ms) ? `・${h.database.latency_ms} ms` : ''}</span>`
-      if (save) {
-        const clean = setServer(url)
-        $('.srv', p.el).value = clean
-        toast('已儲存伺服器位址')
-        emit('server-changed', clean)
-
+      if (manual) {
+        toast('伺服器連線正常')
         refreshInfo()
       }
     } catch (e) {
       status.innerHTML = `<span style="color:var(--red)">${icon('warning')} ${esc(
         e.message
       )}</span>`
-      if (save) toastError('連不到這個位址')
+      if (manual) toastError('目前無法連線到伺服器')
     }
   }
   async function refreshInfo() {
@@ -312,10 +297,7 @@ export function settingsView({ openAdmin, devWalk }) {
     note.textContent = 'iPhone只提供網站操作。請保持Safari頁面開啟；不提供鎖屏背景守護或App安裝。'
     walk.closest('.section').append(note)
   }
-  if (websiteApiPath()) {
-    $('.srv', p.el).readOnly = true
-    $('[data-test]', p.el).textContent = '測試目前網站連線'
-  }
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) renderPerms()
   })
@@ -535,12 +517,7 @@ export function settingsView({ openAdmin, devWalk }) {
         .catch((err) => toastError(err.message || '無法送出通知'))
     }
   })
-  $('.srv', p.el).addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.target.blur()
-      test(true)
-    }
-  })
+
   let shown = false
   return {
     el: p.el,

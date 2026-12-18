@@ -222,18 +222,63 @@ public class GuardianEngine {
     static class SimulationClock {
         long anchor;
         double metres, speed;
-        boolean paused;
+        boolean paused, reverse;
 
         double distance(long now) {
-            return metres + (paused ? 0 : Math.max(0, now - anchor) * speed / 1000.0);
+            double delta = paused ? 0 : Math.max(0, now - anchor) * speed / 1000.0;
+            return Math.max(0, reverse ? metres - delta : metres + delta);
         }
 
         void change(long now, double nextSpeed, boolean pause) {
+            change(now, nextSpeed, pause, reverse);
+        }
+
+        void change(long now, double nextSpeed, boolean pause, boolean rev) {
             metres = distance(now);
             anchor = now;
             speed = nextSpeed;
             paused = pause;
+            reverse = rev;
         }
+    }
+
+    static double[] positionAlong(List<double[]> route, double[] cum, double d) {
+        int i = 1;
+        while (i < cum.length - 1 && cum[i] < d) i++;
+        double seg = Math.max(1e-6, cum[i] - cum[i - 1]);
+        double t = Math.max(0, Math.min(1, (d - cum[i - 1]) / seg));
+        double[] a = route.get(i - 1), b = route.get(i);
+        return new double[]{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t};
+    }
+
+    /** 計算兩點間的地理方位角（0–360 度，0 為正北、90 為正東）。 */
+    static float bearingBetween(double lat1, double lon1, double lat2, double lon2) {
+        double rLat1 = Math.toRadians(lat1), rLat2 = Math.toRadians(lat2);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double y = Math.sin(dLon) * Math.cos(rLat2);
+        double x = Math.cos(rLat1) * Math.sin(rLat2) - Math.sin(rLat1) * Math.cos(rLat2) * Math.cos(dLon);
+        if (x == 0 && y == 0) return 0f;
+        return (float) ((Math.toDegrees(Math.atan2(y, x)) + 360.0) % 360.0);
+    }
+
+    /** 沿路線計算目前位置朝前進（或倒退）方向的方位角，至少往前看 8 公尺避免節點過近失準。 */
+    static float routeBearing(List<double[]> route, double[] cum, double dist, boolean reverse) {
+        if (route == null || cum == null || route.size() < 2) return 0f;
+        double total = cum[cum.length - 1];
+        if (!(total > 0)) return 0f;
+        double step = Math.min(8.0, total);
+        double d = Math.max(0, Math.min(total, dist));
+        double fromDist, toDist;
+        if (!reverse) {
+            fromDist = Math.min(d, Math.max(0, total - step));
+            toDist = Math.min(total, fromDist + step);
+        } else {
+            fromDist = Math.max(d, Math.min(total, step));
+            toDist = Math.max(0, fromDist - step);
+        }
+        double[] a = positionAlong(route, cum, fromDist);
+        double[] b = positionAlong(route, cum, toDist);
+        return bearingBetween(a[0], a[1], b[0], b[1]);
     }
 
     static boolean acceptMovement(double metres, double oldAccuracy, double accuracy,

@@ -354,15 +354,23 @@ public class GuardianService extends Service {
     }
 
     private void onPosition(double lat, double lon, double speed) {
+        onPosition(lat, lon, speed, Double.NaN);
+    }
+
+    private void onPosition(double lat, double lon, double speed, double routeHeading) {
         double fromLat = lastLat, fromLon = lastLon;
         lastLat = lat;
         lastLon = lon;
         maybeReload(lat, lon);
         long now = System.currentTimeMillis();
         if (simRoute != null) {
-            double heading = Math.toDegrees(Math.atan2((lon - fromLon) * Math.cos(Math.toRadians(lat)), lat - fromLat));
-            GuardianEngine.Alert a = engine.onGps(lat, lon, speed, now, 5, heading, h -> levelPasses(this, h.level));
-            if (a != null) alert(a);
+            boolean reversing = clock != null && clock.reverse;
+            if (!reversing && speed > 0) {
+                double heading = Double.isFinite(routeHeading) ? routeHeading
+                        : Math.toDegrees(Math.atan2((lon - fromLon) * Math.cos(Math.toRadians(lat)), lat - fromLat));
+                GuardianEngine.Alert a = engine.onGps(lat, lon, speed, now, 5, heading, h -> levelPasses(this, h.level));
+                if (a != null) alert(a);
+            }
         } else checkGps();
         if (now - lastStatusAt > 3000) {
             lastStatusAt = now;
@@ -393,23 +401,37 @@ public class GuardianService extends Service {
                 SharedPreferences prefs = getSharedPreferences("guardian", MODE_PRIVATE);
                 clock.metres = prefs.getFloat("mockBase", 0);
                 clock.paused = prefs.getBoolean("mockPaused", false);
+                clock.reverse = prefs.getBoolean("mockReversed", false);
             }
-            simDist = Math.min(simCum[simCum.length - 1], clock.distance(elapsed));
+            simDist = Math.max(0, Math.min(simCum[simCum.length - 1], clock.distance(elapsed)));
             simTick = new Runnable() {
                 @Override public void run() {
                     if (simTick != this || simRoute == null) return;
                     double total = simCum[simCum.length - 1];
+                    long nowMono = android.os.SystemClock.elapsedRealtime();
                     if (phoneSimulation) {
-                        simDist = clock.distance(android.os.SystemClock.elapsedRealtime());
+                        simDist = clock.distance(nowMono);
                     } else {
                         simDist += simSpeed * SIM_TICK_MS / 1000.0;
                     }
-                    boolean arrived = simDist >= total;
-                    simDist = Math.min(total, simDist);
+                    if (phoneSimulation && clock.reverse && simDist <= 0) {
+                        simDist = 0;
+                        clock.change(nowMono, simSpeed, true, false);
+                        clock.metres = 0;
+                        engine.resetAlerts();
+                        engine.resetDirection();
+                        saveClock();
+                        if (rateBubble != null) rateBubble.refresh();
+                        publish();
+                    }
+                    boolean arrived = !(phoneSimulation && clock.reverse) && simDist >= total;
+                    simDist = Math.max(0, Math.min(total, simDist));
                     double[] point = positionAt(simDist);
+                    float bearing = GuardianEngine.routeBearing(simRoute, simCum, simDist, phoneSimulation && clock.reverse);
+                    double effectiveSpeed = arrived || (phoneSimulation && clock.paused) ? 0 : simSpeed;
                     if (phoneSimulation) {
                         try {
-                            Location fix = makeMockFix(point, arrived || clock.paused ? 0 : simSpeed);
+                            Location fix = makeMockFix(point, effectiveSpeed, bearing);
                             phoneMock.send(fix);
                             mockFixCount++;
                             sendFusedInBackground(fix);
@@ -419,7 +441,7 @@ public class GuardianService extends Service {
                             return;
                         }
                     }
-                    onPosition(point[0], point[1], arrived || clock.paused ? 0 : simSpeed);
+                    onPosition(point[0], point[1], effectiveSpeed, bearing);
                     if (phoneSimulation && appVisible) publish();
                     if (arrived) {
                         speak("模擬結束，已抵達目的地");
@@ -441,7 +463,8 @@ public class GuardianService extends Service {
             mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(true));
             mockModeChange.continueWithTask(task -> {
                 if (!task.isSuccessful() || run != simulationRun) return task;
-                Location fix = makeMockFix(positionAt(simDist), 0);
+                float initialBearing = GuardianEngine.routeBearing(simRoute, simCum, simDist, clock.reverse);
+                Location fix = makeMockFix(positionAt(simDist), 0, initialBearing);
                 phoneMock.send(fix);
                 mockFixCount++;
                 return fused.setMockLocation(fix);
@@ -470,17 +493,20 @@ public class GuardianService extends Service {
         }
     }
 
-    private Location makeMockFix(double[] point, double speed) {
+    private Location makeMockFix(double[] point, double speed, float bearing) {
         Location location = new Location("fused");
         location.setLatitude(point[0]);
         location.setLongitude(point[1]);
         location.setAccuracy(5f);
-        location.setSpeed((float) speed);
+        // 步行模擬速度較慢時，Google 地圖常改用手機羅盤導致箭頭亂飄；提供足夠 GPS 速度與精確方位角讓箭頭穩定對齊路線。
+        location.setSpeed(speed <= 0 ? 0f : (float) Math.max(speed, 2.5));
+        location.setBearing((bearing % 360f + 360f) % 360f);
+        if (Build.VERSION.SDK_INT >= 26) {
+            location.setBearingAccuracyDegrees(5f);
+            location.setSpeedAccuracyMetersPerSecond(0.5f);
+        }
         location.setTime(System.currentTimeMillis());
         location.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos());
-        if (lastMockFix != null && speed > 0 && lastMockFix.distanceTo(location) > 0.1f) {
-            location.setBearing((lastMockFix.bearingTo(location) + 360f) % 360f);
-        }
         lastMockFix = location;
         return location;
     }
@@ -513,24 +539,60 @@ public class GuardianService extends Service {
         return 1.25;
     }
 
+    int getSimulationRate() {
+        int rate = (int) Math.round(simSpeed / simulationBase());
+        return rate <= 2 ? 1 : rate <= 7 ? 4 : rate <= 20 ? 10 : 30;
+    }
+
+    boolean isSimulationPaused() {
+        return clock != null && clock.paused;
+    }
+
+    boolean isSimulationReversed() {
+        return clock != null && clock.reverse;
+    }
+
     void setSimulationRate(int rate) {
-        controlSimulation(simulationBase() * rate, false);
+        controlSimulation(simulationBase() * rate, false, isSimulationReversed());
+    }
+
+    void toggleSimulationPause() {
+        controlSimulation(simSpeed, !isSimulationPaused(), isSimulationReversed());
+    }
+
+    void toggleSimulationReverse() {
+        boolean nextReverse = !isSimulationReversed();
+        // 切換倒退或切回前進時都清除提醒冷卻，倒退回危險路口前再前進必定重新觸發預警與語音。
+        engine.resetAlerts();
+        engine.resetDirection();
+        controlSimulation(simSpeed, false, nextReverse);
     }
 
     void setSpeedOverlay(boolean enabled) {
         mapsSimulation = enabled && phoneSimulation;
         if (mapsSimulation && !appVisible) {
             if (rateBubble == null) rateBubble = new SimulationSpeedBubble(this);
-            rateBubble.show((int) Math.round(simSpeed / simulationBase()));
+            rateBubble.show(getSimulationRate());
         } else if (rateBubble != null) rateBubble.hide();
     }
 
     boolean controlSimulation(double speed, boolean paused) {
+        return controlSimulation(speed, paused, isSimulationReversed());
+    }
+
+    boolean controlSimulation(double speed, boolean paused, boolean reverse) {
         if (!phoneSimulation || simTick == null || clock == null || !(speed > 0 && speed <= 500)) return false;
-        clock.change(android.os.SystemClock.elapsedRealtime(), speed, paused);
+        boolean directionChanged = clock.reverse != reverse;
+        clock.change(android.os.SystemClock.elapsedRealtime(), speed, paused, reverse);
         simSpeed = speed;
-        simDist = clock.metres;
+        simDist = Math.max(0, Math.min(simCum[simCum.length - 1], clock.metres));
+        clock.metres = simDist;
+        if (directionChanged) {
+            engine.resetAlerts();
+            engine.resetDirection();
+        }
         saveClock();
+        if (rateBubble != null) rateBubble.refresh();
         publish();
         return true;
     }
@@ -538,7 +600,8 @@ public class GuardianService extends Service {
     private void saveClock() {
         getSharedPreferences("guardian", MODE_PRIVATE).edit()
                 .putFloat("mockSpeed", (float) clock.speed).putLong("mockStarted", clock.anchor)
-                .putFloat("mockBase", (float) clock.metres).putBoolean("mockPaused", clock.paused).apply();
+                .putFloat("mockBase", (float) clock.metres).putBoolean("mockPaused", clock.paused)
+                .putBoolean("mockReversed", clock.reverse).apply();
     }
 
     // 注入成功不等於其他定位用戶端有收到。另開訂閱，核對回傳的時間及位置。
@@ -1087,7 +1150,7 @@ public class GuardianService extends Service {
             o.put("running", true).put("mode", engine.getUserMode()).put("simulating", simRoute != null)
                     .put("hotspots", engine.size()).put("lastAlert", lastAlertText).put("source", source)
                     .put("loadError", loadFailed && !fixedHotspots);
-            if (phoneSimulation && clock != null) o.put("mockPaused", clock.paused).put("simSpeed", simSpeed)
+            if (phoneSimulation && clock != null) o.put("mockPaused", clock.paused).put("mockReversed", clock.reverse).put("simSpeed", simSpeed)
                     .put("confirmedFixes", confirmedFixes).put("fusedFixes", fusedFixCount);
             if (simRoute != null && !simRoute.isEmpty()) {
                 double[] end = simRoute.get(simRoute.size() - 1);

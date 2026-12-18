@@ -2,6 +2,7 @@
 import { createRide } from '../ride.js'
 import { Geolocation } from '@capacitor/geolocation'
 import { api, isWebsite } from '../api.js'
+import { clearRouteCache, loadRouteCache, pruneExpiredRouteCache, saveRouteCache } from '../route-cache.js'
 import { icon } from '../icons.js'
 import { L, createMap, drawRoute, followPosition, hotspotIcon, meIcon, pinIcon, routeBubble } from '../map-utils.js'
 import {
@@ -410,6 +411,7 @@ export function mapView({ openReport, startWalk }) {
     pinsLayer?.remove()
     routeLayer = pinsLayer = null
     if (!r) {
+      clearRouteCache()
       // 探索模式：地圖停在原處；剛打開 App 還沒有視野時，回到上次瀏覽的位置（沒有就用 Demo 起點附近）
       if (!map._loaded) {
         let v = null
@@ -472,6 +474,11 @@ export function mapView({ openReport, startWalk }) {
     return { lat: c.lat, lon: c.lng, radius, tooFar: map.getZoom() < EXPLORE_MIN_ZOOM }
   }
 
+  pruneExpiredRouteCache()
+  window.addEventListener('online', () => {
+    if (state.route) load()
+  })
+
   /* 載入沿途危險路口 */
   let listFor // 目前清單對應的路線（探索模式為 null）
   async function load() {
@@ -524,6 +531,7 @@ export function mapView({ openReport, startWalk }) {
       }
       if (my !== loadSeq) return // 已有較新的請求
       hotspots = res.hotspots.map((h, i) => ({ ...h, rank: i + 1 }))
+      if (state.route) saveRouteCache(state.route, hotspots, { weather: state.weather, period: state.period })
       emit('route-hotspots', hotspots)
       renderList()
       drawHotspots()
@@ -535,6 +543,18 @@ export function mapView({ openReport, startWalk }) {
     } catch (e) {
       if (my !== loadSeq) return
       listEl.style.opacity = ''
+      const r = state.route
+      const cached = r ? loadRouteCache(r, { weather: state.weather, period: state.period }) : null
+      if (r && cached) {
+        hotspots = cached
+        if (typeof syncRouteFilter === 'function') syncRouteFilter()
+        emit('route-hotspots', hotspots)
+        renderList()
+        drawHotspots()
+        listFor = r
+        setConn(false, '離線・沿用路線快取')
+        return
+      }
       setConn(false)
       $('.hs-list', page).innerHTML = emptyState(
         'wifi',
@@ -545,12 +565,12 @@ export function mapView({ openReport, startWalk }) {
     }
   }
 
-  function setConn(ok) {
+  function setConn(ok, label = '離線') {
     // 只在連不上伺服器時提示；事故資料是歷史統計，不標「即時」以免誤會成即時路況
     const c = $('.conn', page)
     c.hidden = ok
     c.className = 'pill conn high'
-    c.innerHTML = `${icon('warning')}離線`
+    c.innerHTML = `${icon('warning')}${label}`
   }
 
   function drawHotspots() {

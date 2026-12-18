@@ -107,9 +107,10 @@ export function startWalk({
   if (!(total > 0)) throw new Error('起點和終點不能相同')
   const native = isNative()
   let target = 0
+  let reverse = false
   function control() {
     if (!native) return
-    controlSimulation(BASE_MPS * speed, !playing).catch(error => {
+    controlSimulation(BASE_MPS * speed, !playing, reverse).catch(error => {
       toastError(error.message || '模擬控制失敗')
       stop()
     })
@@ -138,6 +139,7 @@ export function startWalk({
             }中</div>
             <div class="t-footnote c-2 walk-next">準備出發</div>
           </div>
+          <button class="fab" data-w="reverse" aria-label="倒退模擬" title="倒退模擬" style="border-radius:50%;width:44px;height:44px;background:var(--fill);font-weight:700">◀</button>
           <button class="fab" data-w="toggle" aria-label="暫停模擬" style="border-radius:50%;width:44px;height:44px;background:var(--fill)">${icon(
             'pause'
           )}</button>
@@ -179,6 +181,15 @@ export function startWalk({
 
   // 第一次互動時解鎖音效（瀏覽器規定要使用者觸發）
   if (prefs.style !== 'none' && prefs.sound) beep()
+
+  function renderReverseButton() {
+    const button = $('[data-w="reverse"]', panel)
+    if (!button) return
+    button.style.background = reverse ? '#0284c7' : 'var(--fill)'
+    button.style.color = reverse ? '#fff' : ''
+    button.setAttribute('aria-pressed', String(reverse))
+    button.setAttribute('aria-label', reverse ? '切回前進' : '倒退模擬')
+  }
 
   function setPlaybackButton(label, symbol) {
     const button = $('[data-w="toggle"]', panel)
@@ -235,8 +246,24 @@ export function startWalk({
     last = now
     if (playing) {
       // 原生定位是唯一進度來源。畫面只在已收到的兩筆里程之間平滑移動。
-      dist = native ? Math.min(target, dist + BASE_MPS * speed * dt * 1.2)
-                    : Math.min(total, dist + BASE_MPS * speed * dt)
+      if (native) {
+        dist = reverse ? Math.max(target, dist - BASE_MPS * speed * dt * 1.2)
+                       : Math.min(target, dist + BASE_MPS * speed * dt * 1.2)
+      } else if (reverse) {
+        dist = Math.max(0, dist - BASE_MPS * speed * dt)
+        passing = null
+        for (const h of getHotspots()) {
+          if (h.along_m >= dist - 20) alerted.delete(h.id)
+        }
+        if (dist <= 0) {
+          reverse = false
+          playing = false
+          renderReverseButton()
+          setPlaybackButton('繼續模擬', 'play')
+        }
+      } else {
+        dist = Math.min(total, dist + BASE_MPS * speed * dt)
+      }
       const pos = positionAt(ROUTE.points, cum, dist)
       if (dist < lineDistance) segment = 1
       if (dist < lineDistance || dist === total || (dist - lineDistance >= 1 && now - lineTime >= 100)) {
@@ -251,7 +278,9 @@ export function startWalk({
       const ahead = hotspots
         .filter((h) => h.along_m >= dist - 10 && !alerted.has(h.id) && levelPasses(h.level, prefs))
         .sort((a, b) => a.along_m - b.along_m)[0]
-      if (ahead) {
+      if (reverse) {
+        $('.walk-next', panel).textContent = `倒退中・距離起點 ${fmt.dist(dist)}（切回前進會重新播報經過的路口）`
+      } else if (ahead) {
         const gap = ahead.along_m - dist
         $('.walk-next', panel).textContent = `下一個危險路口：${ahead.name}（${fmt.dist(
           Math.max(0, gap)
@@ -296,11 +325,27 @@ export function startWalk({
 
   panel.addEventListener('click', (e) => {
     const w = e.target.closest('[data-w]')?.dataset.w
+    if (w === 'reverse') {
+      reverse = !reverse
+      playing = true
+      if (!native) {
+        passing = null
+        for (const h of getHotspots()) {
+          if (h.along_m >= dist - 20) alerted.delete(h.id)
+        }
+      }
+      control()
+      last = performance.now()
+      renderReverseButton()
+      setPlaybackButton('暫停模擬', 'pause')
+    }
     if (w === 'toggle') {
       if (!native && dist >= total) {
         dist = 0
         alerted.clear()
         passing = null
+        reverse = false
+        renderReverseButton()
       }
       playing = !playing
       control()
@@ -330,6 +375,10 @@ export function startWalk({
       panel.querySelectorAll('.segmented button').forEach((b, i) => {
         b.classList.toggle('active', [1,4,10,30][i] === speed)
       })
+    }
+    if (typeof status.mockReversed === 'boolean' && reverse !== status.mockReversed) {
+      reverse = status.mockReversed
+      renderReverseButton()
     }
     if (typeof status.mockPaused === 'boolean' && playing === status.mockPaused) {
       playing = !status.mockPaused
