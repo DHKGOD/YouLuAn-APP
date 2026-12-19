@@ -60,6 +60,7 @@ public class AppUpdatePlugin extends Plugin {
                 result.put("installed", installed.versionName);
                 result.put("versionName", release.getString("versionName"));
                 result.put("versionCode", release.getLong("versionCode"));
+                result.put("sha256", release.getString("sha256"));
                 result.put("available", release.getLong("versionCode") > code(installed));
                 boolean allowed = canInstall();
                 result.put("allowed", allowed);
@@ -103,7 +104,11 @@ public class AppUpdatePlugin extends Plugin {
                 JSONObject release = readRelease(source);
                 long version = release.getLong("versionCode");
                 String name = release.getString("versionName");
-                if (version != call.getLong("versionCode", 0L)) throw new UpdateError("更新內容已變更，請重新檢查");
+                Object selected = call.getData().opt("versionCode");
+                if (!ReleaseCheck.matches(selected, call.getString("sha256"), version, release.getString("sha256"))) {
+                    log("版本比對失敗，選取 " + (selected instanceof Number ? selected : "無效") + "，伺服器 " + version);
+                    throw new UpdateError("更新內容已變更，請重新檢查");
+                }
                 if (version <= code(installedPackage(0))) throw new UpdateError("目前版本已包含這次更新");
                 if (!directory.isDirectory() && !directory.mkdirs()) throw new UpdateError("無法建立更新暫存資料夾");
 

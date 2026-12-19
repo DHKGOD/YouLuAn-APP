@@ -477,14 +477,15 @@
   font-weight: 600;
 }
 
-/* 設定：開發者選項的說明可換行，不被截斷 */
-[data-dev] .cell-sub,
-.dev-perm {
-  white-space: normal !important;
-  overflow: visible;
-  text-overflow: clip;
-  line-height: 1.35;
-}
+[data-dev][aria-checked="true"] .ios-switch { background: var(--green); }
+[data-dev][aria-checked="true"] .ios-switch::after { transform: translateX(20px); }
+[data-dev]:disabled { opacity: .65; }
+.permission-result { flex: none; font-size: 14px; color: var(--label-2); }
+.permission-result.ready { color: var(--green); font-size: 19px; font-weight: 600; }
+.walk-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.walk-actions .walk-fold { margin-left: auto; }
+.walk-actions button { min-height: 36px; }
+
 
 /* 排行頁 */
 .link-btn {
@@ -1356,3 +1357,67 @@ body:not(:has(.tab-root.active .map-page:not(.cover))) :is(.walk-panel, .alert-f
 }
 .nav-start[aria-pressed="true"] { color: var(--red); }
 .ap-quick [aria-pressed="true"] b { color: var(--teal); }
+
+/* Android 設定列可換行，右側狀態不搶占整列寬度。 */
+.android-settings .cell-main :is(.cell-title, .cell-sub),
+.android-settings .cell-value,
+.android-settings .section-footer {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.android-settings .cell-value {
+  flex: 0 1 38%;
+  min-width: 0;
+  text-align: end;
+}
+.android-settings .chev { flex: none; }
+.android-settings [data-permission-hub] { scroll-margin-top: 12px; }
+.android-settings .cell { min-height: 48px; }
+.nav-row { gap: 8px; }
+.nav-start { max-width: 48%; overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  .android-settings .cell { gap: 8px; padding-inline: 10px; }
+  .android-settings .cell-value { font-size: 14px; }
+  .ap-plan { gap: 6px; }
+  .ap-mode { font-size: 12px; gap: 2px; }
+  .ap-mode .icon { display: none; }
+  .ap-quick b { overflow-wrap: anywhere; text-align: center; }
+}
+
+.distance-cell { align-items: flex-start; padding-block: 12px; }
+.distance-caption, .distance-limits { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+.distance-caption { align-items:center; min-height:30px; font-size:17px; }
+.pv-distance { color:var(--blue); font-variant-numeric:tabular-nums; font-weight:600; }
+.distance-limits { font-size:12px; color:var(--label-2); }
+#alert-distance { display:block; width:100%; height:34px; margin:0; accent-color:var(--blue); }
+.pv-hint:empty { display:none; }
+
+.risk-bubble { position:fixed; z-index:85; top:32%; right:12px; width:64px; height:64px;
+  border-radius:50%; background:#ad2727; color:white; font-weight:700; font-size:14px;
+  box-shadow:0 3px 14px #0004; border:2px solid white; display:grid; place-items:center; pointer-events:none; }
+body:not(:has(.tab-root.active .map-page:not(.cover))) .risk-bubble { display:none; }
+
+/* 報告開啟時，地圖控件不參與繪製或觸控。 */
+.map-page.cover .sheet-clip, .map-page [hidden] { display: none !important; }
+button, a, [role="button"] { touch-action: manipulation; }
+.sheet { transition: transform .26s var(--ease); }
+.sheet .sheet-grabber {
+  width: 100%;
+  min-height: 34px;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+}
+.sheet-grabber::before { width: 48px; }
+.ap-quick b { font-size: clamp(13px, 3.8vw, 16px); }
+@media (prefers-reduced-motion: reduce) { .sheet { transition: none; } }
+
+.fab[aria-busy="true"] { color: var(--blue); animation: finding-gps .75s ease-in-out alternate infinite; }
+@keyframes finding-gps { to { opacity: .45; } }
+
+.pv-volume { color:var(--blue); font-variant-numeric:tabular-nums; font-weight:600; }
+.volume-actions { display:inline-flex; align-items:center; gap:8px; }
+.voice-preview-btn { border:none; border-radius:999px; padding:4px 10px; font-size:12px; font-weight:600; background:rgba(0,122,255,.12); color:var(--blue); cursor:pointer; }
+.voice-preview-btn:disabled { opacity:.45; cursor:default; }
+#alert-voice-volume { display:block; width:100%; height:34px; margin:0; accent-color:var(--blue); }

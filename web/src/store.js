@@ -4,13 +4,13 @@ import DEMO_ROUTE from './data/demo-route.json'
 
 const listeners = new Set()
 
-export const MODE_LABEL = { foot: '步行', bike: '自行車', car: '汽機車' }
+export const MODE_LABEL = { foot: '步行', bike: '機慢車(有路安)', car: '汽機車' }
 export const DEMO = { ...DEMO_ROUTE, mode: 'foot', demo: true }
 
 /** 需要一個位置或路線、但目前是探索模式（沒有路線）時，用 Demo 路線代替。 */
 export const routeOrDemo = () => state.route || DEMO
 
-// 每次開啟都從自由瀏覽開始。常用路線由家人模式另行保存。
+// 每次開啟都從自由瀏覽開始。
 export const state = { route: null, weather: 'all', period: 'all' }
 
 export function on(listener) {

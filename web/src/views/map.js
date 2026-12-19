@@ -2,6 +2,7 @@
 import { createRide } from '../ride.js'
 import { Geolocation } from '@capacitor/geolocation'
 import { api, isWebsite } from '../api.js'
+import { clearRouteCache, loadRouteCache, pruneExpiredRouteCache, saveRouteCache } from '../route-cache.js'
 import { icon } from '../icons.js'
 import { L, createMap, drawRoute, followPosition, hotspotIcon, meIcon, pinIcon, routeBubble } from '../map-utils.js'
 import {
@@ -39,7 +40,7 @@ import {
   startGuardian,
   stopGuardian,
 } from '../guardian.js'
-import { openPlanner } from './planner.js'
+import { openPlanner as showPlanner } from './planner.js'
 import { createWebGuardian } from '../web-guardian.js'
 
 const WIDE = '(min-width: 900px) and (orientation: landscape), (min-width: 1100px)'
@@ -89,13 +90,13 @@ export function mapView({ openReport, startWalk }) {
           <div class="map-brand" aria-label="有路安"><span class="mb-t">有路安</span></div>
           <div class="fab-capsule">
             <button class="fab" data-act="fit" aria-label="顯示整條路線">${icon('map')}</button>
-            <button class="fab" data-act="locate" aria-label="我的位置">${icon('location')}</button>
-            <button class="fab fab-guard" data-act="guardian" aria-label="背景守護模式">${icon(
+            <button class="fab" data-act="locate" aria-label="定位到我">${icon('location')}</button>
+            <button class="fab fab-guard" data-act="live-location" aria-label="全方位守候" aria-pressed="false">${icon(
               'shield'
             )}</button>
           </div>
         </div>
-        <div class="sheet-grabber"></div>
+        <button class="sheet-grabber" aria-label="收合面板"></button>
         <div class="sheet-body">
           <div class="search-field ap-search"><button class="ap-plan" data-act="plan">
             ${icon(
@@ -115,7 +116,6 @@ export function mapView({ openReport, startWalk }) {
                 'warning'
               )}離線</span></span></span>
               <span class="ap-card-s">事故 <b class="s-acc">–</b> 件</span>
-              <span class="ap-card-note">依 115 年官方歷史事故統計</span>
             </span>
             <button class="ap-more" data-act="more" aria-label="更多">${icon('ellipsis')}</button>
           </div>
@@ -123,7 +123,7 @@ export function mapView({ openReport, startWalk }) {
           <div class="ap-quick">
             <button data-act="walk"><span class="qi" style="background:var(--blue)">${icon(
               'walk'
-            )}</span><b>模擬行走</b><small class="q-walk">沿路線</small></button>
+            )}</span><b>模擬導航</b><small class="q-walk">沿路線</small></button>
             <button data-act="guardian"><span class="qi" style="background:var(--teal)">${icon(
               'shield'
             )}</span><b>背景守護</b><small class="q-guard">未開啟</small></button>
@@ -131,9 +131,8 @@ export function mapView({ openReport, startWalk }) {
               'clock'
             )}</span><b>時段</b><small class="q-period">全天</small></button>
           </div>
-          <div class="ap-sec sheet-head"><span class="sec-list">路線上的危險路口</span><span class="head-count"></span><button class="link-btn" data-act="demo" hidden>回到 Demo 路線</button></div>
+          <div class="ap-sec sheet-head"><span class="sec-list">路線上的危險路口</span><span class="head-count"></span></div>
           <div class="hs-list">${skeletonList(5)}</div>
-          ${disclaimer()}
         </div>
       </div></div>
     </section>`)
@@ -143,19 +142,19 @@ export function mapView({ openReport, startWalk }) {
     page.querySelectorAll('[data-act="guardian"]').forEach(button => button.remove())
     const quick = $('.ap-quick', page)
     const liveButton = el(`<button data-act="live-location" aria-pressed="false">
-      <span class="qi" style="background:var(--teal)">${icon('location')}</span>
-      <b>定位提醒</b><small class="q-live" aria-live="polite">未開啟</small>
+      <span class="qi" style="background:var(--teal)">${icon('shield')}</span>
+      <b>全方位守候</b><small class="q-live" aria-live="polite">未開啟</small>
     </button>`)
     quick.insertBefore(liveButton, $('[data-act="period"]', quick))
     webGuardian = createWebGuardian({
-      getNavigation: () => navigating && state.route ? { route: state.route, hotspots } : null,
+      getNavigation: () => navigating && state.route ? { route: state.route, hotspots, nearby: keepNearby } : null,
       onStatus(status) {
-        $('.q-live', liveButton).textContent = status
+        renderNearby(status)
         if (!webGuardian.enabled) {
           if (navigating && !resumeLive) setNavigating(false)
           stopTracking()
         }
-        liveButton.setAttribute('aria-pressed', String(webGuardian.enabled))
+
       },
       onPosition(_point, _first, position) {
         if (map && !document.hidden && !walk) ride.update(position)
@@ -171,8 +170,16 @@ export function mapView({ openReport, startWalk }) {
   let navigating = false
   let keepNearby = false
   const navButton = $('[data-act="navigate"]', page)
+  function renderNearby(status = '守候中') {
+    const active = webGuardian.enabled && (!navigating || keepNearby)
+    $('.q-live', page).textContent = active ? status : '未開啟'
+    page.querySelectorAll('[data-act="live-location"]').forEach(b => b.setAttribute('aria-pressed', String(active)))
+    $('.fab-guard', page).classList.toggle('on', active)
+  }
   function setNavigating(active) {
     navigating = active
+    if (!active) restoreRoute()
+    renderNearby()
     navButton.textContent = active ? '結束導航' : '開始導航'
     navButton.setAttribute('aria-pressed', String(active))
     if (!active) {
@@ -200,15 +207,14 @@ export function mapView({ openReport, startWalk }) {
       $('.route-q', page).innerHTML = '<span class="c-2">搜尋地點或規劃路線</span>'
       $('.ap-mode', page).innerHTML = ''
     }
-    $('.sec-sum', page).textContent = r ? '路線摘要' : '這個範圍'
-    $('.sec-list', page).textContent = r ? '路線上的危險路口' : '地圖範圍內的危險路口'
+    $('.nav-row', page).hidden = !r
+    $('.ap-card', page).hidden = !r
+    $('[data-act="fit"]', page).hidden = !r
+    $('.sec-list', page).textContent = r ? '路線上的危險路口' : '附近危險路口'
     $('.q-walk', page).textContent = r ? '沿路線' : '需要路線'
     renderWeatherPill()
     $('.q-period', page).textContent = PERIOD_HINT[state.period]
     $('[data-act="period"] .qi', page).innerHTML = icon(state.period === 'night' ? 'moon' : 'clock')
-    const demo = $('[data-act="demo"]', page)
-    demo.hidden = !!r?.demo
-    demo.textContent = r ? '回到示範路線' : '試用示範路線'
   }
 
   /* 左上天氣膠囊（Apple 地圖風格）：氣溫＋天氣；篩選模式不是「全部」時多一個標籤 */
@@ -239,6 +245,7 @@ export function mapView({ openReport, startWalk }) {
   let accuracyCircle
   let tracking = false, autoRoute = false, lastPoint = null, resumeTimer
   let paused = false, firstFix = true, lastExplore = null
+  let lastTrackedAt = 0
   const locateButton = $('[data-act="locate"]', page)
   let motionFrame, lastDrawTime
   // 動畫只控制畫面，警示和偏航判定直接使用原始有效定位。
@@ -265,7 +272,33 @@ export function mapView({ openReport, startWalk }) {
     draw(started)
   }
 
+  let latestFix
+  function openPlanner() {
+    const current = () => tracking && latestFix && Date.now() - latestFix.time < 5000
+      ? { ...latestFix.place } : null
+    return showPlanner({ navigating, current })
+  }
+
+  function trimRoute(point, index) {
+    routeLayer?.trim(point, index)
+    // 原起點和原估時不再代表剩餘路程。
+    const pins = pinsLayer?.getLayers()
+    pins?.[0]?.remove()
+    pins?.[2]?.remove()
+  }
+  function restoreRoute() {
+    if (!state.route || !routeLayer) return
+    routeLayer.trim()
+    pinsLayer?.eachLayer(pin => { if (!map.hasLayer(pin)) pin.addTo(map) })
+  }
+
   const ride = createRide({
+    progress: p => trimRoute(p.projected, p.index),
+    arrive(route, point) {
+      if (!navigating || route !== state.route) return
+      setRoute(null)
+      toast(`已抵達 ${route.end.name}，導航結束`, { ms: 4200 })
+    },
     getRoute: () => navigating ? state.route : null,
     request: api,
     notify: message => toast(message, { icon: 'route', color: 'var(--blue)' }),
@@ -273,7 +306,8 @@ export function mapView({ openReport, startWalk }) {
       autoRoute = true
       try { setRoute(route) } finally { autoRoute = false }
     },
-    display(point, accuracy) {
+    display(point, accuracy, time) {
+      if (accuracy <= 30) latestFix = { time, place: {name: '目前位置', here: true, lat: point[0], lon: point[1]} }
       if (!accuracyCircle) {
         accuracyCircle = L.circle(point, {
           radius: accuracy, color: '#007aff', weight: 1, opacity: 0.35,
@@ -281,6 +315,7 @@ export function mapView({ openReport, startWalk }) {
         }).addTo(map)
       }
       moveDot(point, accuracy)
+      lastTrackedAt = Date.now()
       tracking = true
       lastPoint = point
       if (!paused) follow()
@@ -291,8 +326,6 @@ export function mapView({ openReport, startWalk }) {
     clearTimeout(resumeTimer)
     paused = false
     if (!tracking || !page.getBoundingClientRect().width || document.hidden) return
-    locateButton.classList.add('on')
-    locateButton.setAttribute('aria-label', '正在跟隨我的位置')
     if (walk || page.classList.contains('cover')) return
     if (!state.route) {
       skipMove = !!lastExplore && map.distance(lastExplore, lastPoint) < 150
@@ -310,8 +343,6 @@ export function mapView({ openReport, startWalk }) {
   function pauseFollow() {
     if (!tracking) return
     paused = true
-    locateButton.classList.remove('on')
-    locateButton.setAttribute('aria-label', '恢復跟隨我的位置')
     clearTimeout(resumeTimer)
     resumeTimer = setTimeout(() => follow(true), 8000)
   }
@@ -326,8 +357,6 @@ export function mapView({ openReport, startWalk }) {
     tracking = paused = false
     firstFix = true
     lastPoint = lastExplore = null
-    locateButton.classList.remove('on')
-    locateButton.setAttribute('aria-label', '我的位置')
     meMarker?.remove()
     meMarker = null
   }
@@ -380,6 +409,7 @@ export function mapView({ openReport, startWalk }) {
     pinsLayer?.remove()
     routeLayer = pinsLayer = null
     if (!r) {
+      clearRouteCache()
       // 探索模式：地圖停在原處；剛打開 App 還沒有視野時，回到上次瀏覽的位置（沒有就用 Demo 起點附近）
       if (!map._loaded) {
         let v = null
@@ -411,7 +441,7 @@ export function mapView({ openReport, startWalk }) {
         interactive: false,
       }),
     ]).addTo(map)
-    if (!autoRoute) fitRoute(false)
+    if (!autoRoute && !navigating) fitRoute(false)
   }
 
   function fitRoute(animate = true) {
@@ -429,7 +459,7 @@ export function mapView({ openReport, startWalk }) {
     const pad = matchMedia(WIDE).matches
       ? { paddingTopLeft: [440, 60], paddingBottomRight: [80, 60] }
       : { paddingTopLeft: [30, 76], paddingBottomRight: [74, bottom] }
-    if (routeLayer) map.fitBounds(routeLayer.getBounds(), { ...pad, animate, maxZoom: 17 })
+    if (routeLayer) map.fitBounds(L.latLngBounds(state.route.points), { ...pad, animate, maxZoom: 17 })
   }
 
   /** 探索模式查詢範圍：地圖中心、到角落的距離（最多 5 公里）；太遠時不查，請使用者放大。 */
@@ -442,11 +472,20 @@ export function mapView({ openReport, startWalk }) {
     return { lat: c.lat, lon: c.lng, radius, tooFar: map.getZoom() < EXPLORE_MIN_ZOOM }
   }
 
+  pruneExpiredRouteCache()
+  window.addEventListener('online', () => {
+    if (state.route) load()
+  })
+
   /* 載入沿途危險路口 */
+  let listFor // 目前清單對應的路線（探索模式為 null）
   async function load() {
     renderHeader()
     const my = ++loadSeq
-    $('.hs-list', page).innerHTML = skeletonList(5)
+    const listEl = $('.hs-list', page)
+    // 平移地圖時保留舊清單並調淡，只有第一次或換路線才顯示骨架，避免整片閃爍。
+    if (hotspots.length && listFor === (state.route || null)) listEl.style.opacity = '.55'
+    else listEl.innerHTML = skeletonList(5)
     try {
       const r = state.route
       let res
@@ -490,14 +529,30 @@ export function mapView({ openReport, startWalk }) {
       }
       if (my !== loadSeq) return // 已有較新的請求
       hotspots = res.hotspots.map((h, i) => ({ ...h, rank: i + 1 }))
+      if (state.route) saveRouteCache(state.route, hotspots, { weather: state.weather, period: state.period })
       emit('route-hotspots', hotspots)
       renderList()
       drawHotspots()
       if (navigating) webGuardian?.recheck()
 
+      listFor = state.route || null
+      listEl.style.opacity = ''
       setConn(true)
     } catch (e) {
       if (my !== loadSeq) return
+      listEl.style.opacity = ''
+      const r = state.route
+      const cached = r ? loadRouteCache(r, { weather: state.weather, period: state.period }) : null
+      if (r && cached) {
+        hotspots = cached
+        if (typeof syncRouteFilter === 'function') syncRouteFilter()
+        emit('route-hotspots', hotspots)
+        renderList()
+        drawHotspots()
+        listFor = r
+        setConn(false, '離線・沿用路線快取')
+        return
+      }
       setConn(false)
       $('.hs-list', page).innerHTML = emptyState(
         'wifi',
@@ -508,12 +563,12 @@ export function mapView({ openReport, startWalk }) {
     }
   }
 
-  function setConn(ok) {
+  function setConn(ok, label = '離線') {
     // 只在連不上伺服器時提示；事故資料是歷史統計，不標「即時」以免誤會成即時路況
     const c = $('.conn', page)
     c.hidden = ok
     c.className = 'pill conn high'
-    c.innerHTML = `${icon('warning')}離線`
+    c.innerHTML = `${icon('warning')}${label}`
   }
 
   function drawHotspots() {
@@ -549,8 +604,8 @@ export function mapView({ openReport, startWalk }) {
         <span class="rank ${h.level}">${h.rank}</span>
         <span class="cell-main">
           <span class="cell-title" style="display:block">${esc(h.name)}</span>
-          <span class="cell-sub" style="display:block">${LEVEL[h.level].label}・${
-          state.route ? `距起點 ${fmt.dist(h.along_m)}` : esc(h.district || '')
+          <span class="cell-sub" style="display:block">${
+          state.route ? `距離 ${fmt.dist(h.along_m)}` : esc(h.district || '')
         }</span>
         </span>
         <span class="hs-count"><span class="num">${
@@ -573,12 +628,20 @@ export function mapView({ openReport, startWalk }) {
       return
     }
     const act = e.target.closest('[data-act]')?.dataset.act
+    if (act === 'locate') {
+      if (tracking && Date.now() - lastTrackedAt < 5000) {
+        follow(true)
+        return toast('已回到目前位置')
+      }
+      return locate()
+    }
+    if (navButton.disabled && ['navigate','toggle-live'].includes(act)) return
     if (!act) return
     if (act === 'plan') return openPlanner()
     if (act === 'guardian') return guardianMenu()
     if (act === 'navigate' && webGuardian && state.route) {
       if (navigating) return endNavigation()
-      if (walk) return toast('請先停止模擬行走')
+      if (walk) return toast('請先停止模擬導航')
       keepNearby = webGuardian.enabled
       setNavigating(true)
       if (!keepNearby) webGuardian.start()
@@ -587,12 +650,16 @@ export function mapView({ openReport, startWalk }) {
       return
     }
     if (act === 'live-location' && webGuardian) {
+      if (navigating) {
+        keepNearby = !keepNearby
+        renderNearby()
+        return webGuardian.recheck()
+      }
       if (webGuardian.enabled) return webGuardian.stop()
-      if (document.querySelector('.walk-panel')) return toast('請先停止模擬行走')
+      if (document.querySelector('.walk-panel')) return toast('請先停止模擬導航')
       webGuardian.start()
       return
     }
-    if (act === 'demo') return setRoute(DEMO)
     if (act === 'explore') {
       setRoute(null)
       toast('已清除路線：移動地圖看範圍內的危險路口', {
@@ -612,17 +679,14 @@ export function mapView({ openReport, startWalk }) {
               { value: 'plan', label: '更改路線', icon: 'route' },
               { value: 'fit', label: '顯示整條路線', icon: 'map' },
               { value: 'explore', label: '清除路線，自由瀏覽', icon: 'xmark' },
-              ...(r.demo ? [] : [{ value: 'demo', label: '回到 Demo 路線', icon: 'refresh' }]),
             ]
           : [
               { value: 'plan', label: '規劃路線', icon: 'route' },
-              { value: 'demo', label: 'Demo 路線（輔大 → 新莊捷運站）', icon: 'refresh' },
             ],
       })
       if (v === 'plan') openPlanner()
       if (v === 'fit' && map) fitRoute()
       if (v === 'explore') setRoute(null)
-      if (v === 'demo') setRoute(DEMO)
       return
     }
     if (act === 'period') {
@@ -639,15 +703,15 @@ export function mapView({ openReport, startWalk }) {
       return
     }
     if (!map) return
-    if (act === 'locate') tracking ? follow(true) : locate()
-    if (act === 'fit') {
-      if (state.route) fitRoute()
-      else locate()
+    if (act === 'fit' && state.route) {
+      pauseFollow()
+      setSnap(MINI)
+      fitRoute()
+      return
     }
-
     if (act === 'walk' && !document.querySelector('.walk-panel')) {
       if (!state.route) {
-        toast('先規劃路線，才能沿路線模擬行走', { icon: 'walk', color: 'var(--blue)' })
+        toast('先規劃路線，才能沿路線模擬導航', { icon: 'walk', color: 'var(--blue)' })
         return openPlanner()
       }
       beginWalk()
@@ -671,13 +735,14 @@ export function mapView({ openReport, startWalk }) {
     keepNearby = false
   }
 
-  /** 開始模擬行走；speed 為初始倍速（開發者選項用）。出錯時一定還原畫面，不會卡在「行走中」。 */
+  /** 開始模擬導航；speed 為初始倍速（開發者選項用）。出錯時一定還原畫面，不會卡在「行走中」。 */
   function beginWalk(speed) {
     if (!map || document.querySelector('.walk-panel')) return
     if ((state.route?.points?.length || 0) < 2) {
       toastError('請先規劃一條路線再開始模擬')
       return
     }
+    if (navigating) return toast("請先結束導航")
     if (webGuardian?.enabled) {
       resumeLive = true
       webGuardian.stop()
@@ -697,16 +762,18 @@ export function mapView({ openReport, startWalk }) {
         route: state.route,
         speed,
         onStop: endWalk,
+        onProgress: trimRoute,
       })
     } catch (e) {
       endWalk()
       document.querySelector('.walk-panel')?.remove()
-      toastError(`模擬行走無法開始：${e.message}`)
+      toastError(`模擬導航無法開始：${e.message}`)
     }
   }
 
   function endWalk() {
     walk = null
+    restoreRoute()
     page.classList.remove('walking')
     if (resumeLive) {
       resumeLive = null
@@ -722,15 +789,15 @@ export function mapView({ openReport, startWalk }) {
     if (selected) markers.get(selected.id)?.setIcon(hotspotIcon(selected, selected.rank))
     selected = h
     markers.get(h.id)?.setIcon(hotspotIcon(h, h.rank, true))
-    // 在地圖上點路口：抽屜收到最小，彈出的「查看路口體檢報告」不會被擋住（使用者回饋）
-    if (fromMap && snapIdx !== MINI) setSnap(MINI)
+    // 在地圖上點路口：抽屜收到最小，彈出的「路口體檢報告」不會被擋住（使用者回饋）
+    if (snapIdx !== MINI) setSnap(MINI)
     focusPoint([h.lat, h.lon], Math.max(map.getZoom(), 17))
     L.popup({
       offset: [0, -10],
       closeButton: false,
       autoPan: true,
       autoPanPaddingTopLeft: [16, 80],
-      autoPanPaddingBottomRight: [16, 380],
+      autoPanPaddingBottomRight: [16, navigating ? 195 : 130],
     })
       .setLatLng([h.lat, h.lon])
       .setContent(
@@ -742,17 +809,12 @@ export function mapView({ openReport, startWalk }) {
         }</div>
         <button class="btn btn-primary btn-small btn-block" data-open="${
           h.id
-        }">查看路口體檢報告</button></div>`
+        }">路口體檢報告</button></div>`
       )
       .openOn(map)
     $$('.hs-cell', page).forEach((c) => {
       c.style.background = +c.dataset.id === h.id ? 'var(--fill)' : ''
     })
-    if (fromMap)
-      $(`.hs-cell[data-id="${h.id}"]`, page)?.scrollIntoView({
-        block: 'nearest',
-        behavior: 'smooth',
-      })
   }
   mapEl.addEventListener('click', (e) => {
     const id = e.target.closest('[data-open]')?.dataset.open
@@ -762,7 +824,7 @@ export function mapView({ openReport, startWalk }) {
   /* 背景守護模式（切到 Google 地圖或滑手機時也會提醒） */
   async function guardianMenu() {
     if (!guardianAvailable()) {
-      toast('背景守護需要安裝 Android App；網頁版可用「模擬行走」體驗提醒', {
+      toast('背景守護需要安裝 Android App；網頁版可用「模擬導航」體驗提醒', {
         icon: 'shield',
         color: 'var(--blue)',
         ms: 4000,
@@ -832,7 +894,7 @@ export function mapView({ openReport, startWalk }) {
       if (!overlay)
         setTimeout(
           () =>
-            toast('到「設定」開啟靈動島懸浮提醒，在 Google 地圖上才看得到護航小圖示', {
+            toast('到「設定」開啟小球懸浮提醒，在 Google 地圖上才看得到護航小圖示', {
               icon: 'sparkles',
               color: '#000',
               ms: 5000,
@@ -867,17 +929,35 @@ export function mapView({ openReport, startWalk }) {
 
 
 
-  /* 我的位置（裝置不可定位時，仍可查看地圖與模擬行走） */
-  async function locate() {
+  /* 我的位置（裝置不可定位時，仍可查看地圖與模擬導航） */
+  let locating = false
+  async function locate(quiet = false) {
+    if (locating) return toast('正在取得位置…')
+    locating = true
+    locateButton.setAttribute('aria-busy', 'true')
+    if (!quiet) toast('正在取得位置…', { ms: 1200 })
     try {
-      const p = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 10000 })
-      if (tracking) return follow()
+      const p = await Geolocation.getCurrentPosition({
+        enableHighAccuracy: true, timeout: 8000, maximumAge: 2500,
+      }).catch(error => {
+        if (error.code === 1 || error.code === 'OS-PLUG-GLOC-0003') throw error
+        return Geolocation.getCurrentPosition({ enableHighAccuracy: false, timeout: 5000, maximumAge: 8000 })
+      })
+      if (p.coords.accuracy > 80 && !quiet) toast('目前位置為概略範圍，請到空曠處再試')
+
+      if (tracking) {
+        if (Date.now() - lastTrackedAt >= 5000) ride.update(p)
+        return follow(true)
+      }
       const ll = [p.coords.latitude, p.coords.longitude]
       if (walk || tracking) return
       showMyPosition(ll)
-      focusPoint(ll, 17)
+      focusPoint(ll, p.coords.accuracy > 80 ? 15 : 17)
     } catch {
-      toastError('無法取得定位（平板可能沒有 GPS），可改用「模擬行走」')
+      toastError('無法取得位置，請確認網站有定位權限並開啟 GPS')
+    } finally {
+      locating = false
+      locateButton.removeAttribute('aria-busy')
     }
   }
 
@@ -898,13 +978,14 @@ export function mapView({ openReport, startWalk }) {
     const h = sheet.getBoundingClientRect().height
     return [
       Math.max(0, h - bottomOf(navigating ? '.nav-row' : '.ap-search', 76)),
-      Math.max(0, h - bottomOf('.ap-quick', 300)),
-      h * 0.4,
+      Math.max(h * 0.46, h - bottomOf('.ap-quick', 300)),
+      h * 0.32,
       0,
     ]
   }
   function setSnap(i) {
     snapIdx = i
+    $('.sheet-grabber', page).setAttribute('aria-label', i === MINI ? '展開面板' : '收合面板')
     sheet.classList.toggle('full', i === FULL)
     sheet.classList.toggle('mini', i === MINI)
     if (matchMedia(WIDE).matches) {
@@ -933,8 +1014,9 @@ export function mapView({ openReport, startWalk }) {
     if (drag?.moving) sheet.style.transform = `translateY(${drag.cur}px)`
   }
   function dragStart(y, target) {
-    if (target.closest('.ap-clear, .nav-start') || matchMedia(WIDE).matches) return
+    if (target.closest('.sheet-ctrls, .ap-clear, .nav-start, input') || matchMedia(WIDE).matches) return
     drag = {
+      handle: !!target.closest('.sheet-grabber'),
       y0: y,
       base: snaps()[snapIdx],
       cur: snaps()[snapIdx],
@@ -948,10 +1030,10 @@ export function mapView({ openReport, startWalk }) {
     if (!drag) return false
     const dy = y - drag.y0
     if (!drag.decided) {
-      if (Math.abs(dy) < 4) return snapIdx !== FULL
+      if (Math.abs(dy) < 9) return false
       drag.decided = true
       // 全開時：往上滑、或清單不在最上方 → 交給清單捲動
-      if (snapIdx === FULL && (dy < 0 || body.scrollTop > 0)) {
+      if (snapIdx === FULL && !drag.handle && (dy < 0 || body.scrollTop > 0)) {
         drag = null
         return false
       }
@@ -983,13 +1065,20 @@ export function mapView({ openReport, startWalk }) {
       (best, y, j) => (Math.abs(y - d.cur) < Math.abs(s[best] - d.cur) ? j : best),
       0
     )
-    if (v < -0.4) i = s.findLastIndex((y) => y < d.cur - 4) // 快速往上甩：到上一段
-    if (v > 0.4) i = s.findIndex((y) => y > d.cur + 4) // 快速往下甩：到下一段
-    if (i < 0) i = v > 0 ? MINI : FULL
-    setSnap(i)
-    // 拖曳結束時不要觸發點擊
-    sheet.addEventListener('click', (ev) => ev.stopPropagation(), { capture: true, once: true })
+    const delta = d.cur - d.base
+    if (Math.abs(delta) > 26 || Math.abs(v) > 0.4) {
+      i = delta > 0 ? Math.min(i, snapIdx - 1) : Math.max(i, snapIdx + 1)
+    }
+    setSnap(Math.max(MINI, Math.min(FULL, i)))
+    // 只忽略本次拖曳合成的 click，新按下的手勢不受影響。
+    suppressClick = true
   }
+  let suppressClick = false
+  sheet.addEventListener('pointerdown', () => { suppressClick = false }, true)
+  sheet.addEventListener('click', e => {
+    if (suppressClick && e.detail) { e.stopPropagation(); e.preventDefault() }
+    suppressClick = false
+  }, true)
   // 觸控（手機）
   sheet.addEventListener('touchstart', (e) => dragStart(e.touches[0].clientY, e.target), {
     passive: true,
@@ -1036,7 +1125,7 @@ export function mapView({ openReport, startWalk }) {
       for (const selector of ['.s-count', '.s-acc', '.head-count']) $(selector, page).textContent = '–'
       drawRouteLayer()
       load()
-      if (!autoRoute) setSnap(PEEK)
+      if (!autoRoute) setSnap(navigating ? MINI : PEEK)
     }
 
     if (type === 'live-weather') renderWeatherPill()

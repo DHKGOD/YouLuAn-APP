@@ -1,6 +1,5 @@
 // 端對端測試：模擬真人在手機上把每個功能從頭點到尾。
 // 執行：powershell -ExecutionPolicy Bypass -File scripts\e2e.ps1（會先確認伺服器在執行，結束後清除測試資料）
-import { appendFileSync, mkdirSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 
 const E2E_TAG = 'E2E 自動測試'
@@ -26,7 +25,16 @@ async function openApp(page) {
   })
   await page.goto('/')
   await expect(page.locator('.route-q')).toContainText('搜尋地點或規劃路線')
-  await page.locator('[data-act="demo"]').click()
+  await page.evaluate(() => localStorage.setItem('recentPlaces', JSON.stringify([
+    {name:'輔仁大學', lat:25.0355, lon:121.433},
+    {name:'捷運新莊站', lat:25.0363, lon:121.452},
+  ])))
+  await page.locator('.ap-plan').click()
+  await page.locator('.in-from').click()
+  await page.locator('[data-k="recent"]').first().click()
+  await page.locator('.in-to').click()
+  await page.locator('[data-k="recent"]').nth(1).click()
+  await page.locator('.go').click()
   await expect(page.locator('.hs-list .hs-cell').first()).toBeVisible()
 }
 
@@ -37,7 +45,7 @@ test.afterEach(async ({}, info) => {
   expect(info.jsErrors, info.jsErrors.join('\n')).toEqual([])
 })
 
-test('地圖首頁：Demo 路線與危險路口清單', async ({ page }) => {
+test('地圖首頁：規劃路線與危險路口清單', async ({ page }) => {
   await openApp(page)
   await expect(page.locator('.route-q')).toContainText('輔仁大學')
   await expect(page.locator('.route-q')).toContainText('捷運新莊站')
@@ -214,7 +222,7 @@ test('規劃路線：目前位置（台北車站）→ 搜尋「苗栗車站」�
   await modal.locator('.go').click()
   await expect(modal).toHaveCount(0, { timeout: 45_000 })
   await expect(page.locator('.route-q')).toContainText('苗栗')
-  await expect(page.locator('[data-act="demo"]')).toBeVisible()
+  await expect(page.locator('[data-act="demo"]')).toHaveCount(0)
   await expect(page.locator('.hs-list .hs-cell').first()).toBeVisible({ timeout: 30_000 })
   // 沿路距離要由近到遠
   const subs = await page.locator('.hs-list .cell-sub').allTextContents()
@@ -223,17 +231,14 @@ test('規劃路線：目前位置（台北車站）→ 搜尋「苗栗車站」�
   // 重新開啟時不預填上一次的目的地
   await page.reload()
   await expect(page.locator('.route-q')).toContainText('搜尋地點或規劃路線')
-  // 回到 Demo 路線
-  await page.locator('[data-act="demo"]').click()
-  await expect(page.locator('.route-q')).toContainText('輔仁大學')
-  await expect(page.locator('[data-act="demo"]')).toBeHidden()
+  await expect(page.locator('.sec-list')).toHaveText('附近危險路口')
 })
 
-test('探索模式：清除路線後看地圖範圍內的危險路口，移動地圖會重新查詢', async ({ page }) => {
+test('探索模式：清除路線後看附近危險路口，移動地圖會重新查詢', async ({ page }) => {
   await openApp(page)
   await page.locator('.ap-clear').click()
   await expect(page.locator('.route-q')).toContainText('搜尋地點或規劃路線')
-  await expect(page.locator('.sec-list')).toHaveText('地圖範圍內的危險路口')
+  await expect(page.locator('.sec-list')).toHaveText('附近危險路口')
   await expect(page.locator('.leaflet-overlay-pane path')).toHaveCount(0) // 路線線條清掉了
   await expect(page.locator('.hs-list .hs-cell').first()).toBeVisible()
   await expect(page.locator('.hs-list .cell-sub').first()).toContainText('區') // 顯示行政區，不是「距起點」
@@ -253,10 +258,7 @@ test('探索模式：清除路線後看地圖範圍內的危險路口，移動�
   await expect(page.locator('.toast', { hasText: '先規劃路線' })).toBeVisible()
   await expect(page.locator('.modal')).toBeVisible()
   await page.locator('.modal [data-close]').click()
-  // 「…」→ Demo 路線
-  await page.locator('[data-act="more"]').click()
-  await page.locator('.as-btn', { hasText: 'Demo 路線' }).click()
-  await expect(page.locator('.route-q')).toContainText('輔仁大學')
+  await openApp(page)
   await expect(page.locator('.sec-list')).toHaveText('路線上的危險路口')
 })
 
@@ -407,19 +409,16 @@ test('設定：危險通知偏好會保存；開發者選項可直接開始模�
   await page.locator('[data-pref="level"]').click()
   await page.locator('.as-btn', { hasText: '只有高風險' }).click()
   await expect(page.locator('.pv-level')).toHaveText('只有高風險')
-  await page.locator('[data-pref="distance"]').click()
-  await page.locator('.as-btn', { hasText: '提早' }).click()
+  await page.locator('#alert-distance').press('End')
   await page.locator('label:has([data-sw="voice"])').click()
   await expect(page.locator('[data-sw="voice"]')).not.toBeChecked()
   const prefs = await page.evaluate(() => JSON.parse(localStorage.getItem('alertPrefs')))
-  expect(prefs).toMatchObject({ level: 'high', distance: 1.3, voice: false, sound: true, vibrate: true })
+  expect(prefs).toMatchObject({ level: 'high', distanceMeters: 100, voice: false, sound: true, vibrate: true })
   await page.reload()
   await page.locator('[data-tab="settings"]').click()
   await expect(page.locator('.pv-level')).toHaveText('只有高風險')
   await expect(page.locator('[data-sw="voice"]')).not.toBeChecked()
-  // 網頁版沒有背景服務：給說明不報錯
-  await page.locator('[data-dev="bg"]').click()
-  await expect(page.locator('.toast', { hasText: '需要安裝 Android App' })).toBeVisible()
+  await expect(page.locator('#alert-distance')).toHaveValue('100')
   // 開發者選項：模擬行走 30× → 切到地圖並開始
   await page.locator('[data-dev="walk"]').click()
   await page.locator('.as-btn', { hasText: '30×' }).click()
@@ -527,9 +526,9 @@ test('設定：測試連線、錯誤位址、後台筆數與資料表關係', as
   await expect(root.locator('.cell', { hasText: '當事人' }).locator('.cell-value')).toHaveText(/\d{3},\d{3}/)
 })
 
-test('背景守護：網頁版顯示說明、定位提醒不需選交通方式', async ({ page }) => {
+test('背景守護：網頁版顯示說明、全方位守候不需選交通方式', async ({ page }) => {
   await openApp(page)
-  await page.locator('.fab[data-act="guardian"]').click()
+  await page.locator('.fab-guard').click()
   await expect(page.locator('.toast', { hasText: '需要安裝 Android App' }).last()).toBeVisible()
   await expect(page.locator('.guardian-pill')).toBeHidden()
   await page.locator('[data-tab="settings"]').click()
@@ -541,50 +540,11 @@ test('背景守護：網頁版顯示說明、定位提醒不需選交通方式',
   await expect(root.locator('.ai-ver')).toContainText('情境預測')
 })
 
-test('家人模式：分享代碼 → 用代碼下載 → 長輩模式', async ({ page, request }) => {
+test('設定移除家人模式並保留緊急救援', async ({page}) => {
   await openApp(page)
   await page.locator('[data-tab="settings"]').click()
-  const root = page.locator('[data-root="settings"]')
-  await root.locator('[data-family]').click()
-  await expect(root.locator('.t-large-title, .nav-title').filter({ hasText: '家人模式' }).first()).toBeAttached()
-  // 儲存目前路線
-  await root.locator('[data-save]').click()
-  await expect(root.locator('.saved [data-i]')).toHaveCount(1)
-  // 分享 → 產生 6 碼代碼（存進資料庫）
-  await root.locator('[data-share]').click()
-  const code = (await page.locator('.share-code').innerText()).replace(/\s/g, '')
-  expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/)
-  // 記下測試產生的代碼，結束後只清除這些（不誤刪真實分享）
-  mkdirSync('test-results', { recursive: true })
-  appendFileSync('test-results/e2e-codes.txt', code + '\n')
-  const dbRow = await (await request.get(`/api/routes/${code}`)).json()
-  expect(dbRow.end_name).toBe('捷運新莊站')
-  await page.locator('.modal [data-close]').click()
-  // 模擬「長輩的手機」：清掉常用路線，輸入代碼下載
-  await page.evaluate(() => localStorage.removeItem('savedRoutes'))
-  await page.reload()
-  await page.locator('[data-tab="settings"]').click()
-  await root.locator('[data-family]').click()
-  await root.locator('.code-in').fill(code.toLowerCase())
-  await root.locator('[data-fetch]').click()
-  await expect(page.locator('[data-root="map"]')).toHaveClass(/active/)
-  await expect(page.locator('.route-q')).toContainText('捷運新莊站')
-  expect(await page.evaluate(() => document.documentElement.classList.contains('elder'))).toBe(true)
-  // 長輩模式下，AI 情境預測預設 65 歲以上
-  const first = page.locator('.hs-list .hs-cell').first()
-  await first.click()
-  await first.click()
-  await expect(page.locator('.ai-card')).toHaveAttribute('data-age', 'senior')
-  await expect(page.locator('.ai-card .ai-tag')).toHaveText('長輩')
-  // 錯誤代碼
-  await page.locator('[data-tab="settings"]').click()
-  await root.locator('[data-family]').click()
-  await root.locator('.code-in').fill('ZZZZZZ')
-  await root.locator('[data-fetch]').click()
-  await expect(page.locator('.toast', { hasText: '找不到這個代碼' })).toBeVisible()
-  // 關閉長輩模式
-  await root.locator('.elder-sw').click()
-  expect(await page.evaluate(() => document.documentElement.classList.contains('elder'))).toBe(false)
+  await expect(page.locator('[data-family]')).toHaveCount(0)
+  await expect(page.locator('[data-emergency]')).toBeVisible()
 })
 
 test('深色模式切換', async ({ page }) => {

@@ -3,7 +3,7 @@ import { Geolocation } from '@capacitor/geolocation'
 import { api } from '../api.js'
 import { icon } from '../icons.js'
 import { openNavigation } from '../guardian.js'
-import { DEMO, MODE_LABEL, setRoute, state } from '../store.js'
+import { MODE_LABEL, setRoute, state } from '../store.js'
 import { $, $$, actionSheet, el, esc, fmt, haptic, modal, toastError } from '../ui.js'
 
 const HERE = { name: '目前位置', here: true }
@@ -29,9 +29,11 @@ async function currentPlace() {
   return { name: '目前位置', lat: pos.coords.latitude, lon: pos.coords.longitude, here: true }
 }
 
-export function openPlanner() {
+export function openPlanner({ navigating = false, current = () => null } = {}) {
+  const here = () => current() || currentPlace()
   const cur = state.route // 探索模式時是 null
-  let from = !cur || cur.demo ? { ...HERE } : { ...cur.start }
+  const useCurrent = navigating || !cur || cur.demo || cur.start.here || cur.start.name === HERE.name
+  let from = useCurrent ? (current() || { ...HERE }) : { ...cur.start }
   let to = !cur || cur.demo ? null : { ...cur.end }
   let mode = cur && !cur.demo ? cur.mode : 'foot'
   let active = to ? null : 'to'
@@ -74,11 +76,11 @@ export function openPlanner() {
   pick.addEventListener('click', async () => {
     const v = await actionSheet({
       title: '交通方式',
-      message: '依交通方式選可走的道路。機車和自行車路權不同，機車路線由 Google 地圖提供。',
+      message: '依交通方式選可走的道路。機車和機慢車(有路安)路權不同，機車路線由 Google 地圖提供。',
       value: mode,
       options: [
         { value: 'foot', label: '步行', icon: 'walk' },
-        { value: 'bike', label: '自行車', icon: 'bike' },
+        { value: 'bike', label: '機慢車(有路安)', icon: 'bike' },
         { value: 'moto', label: '機車（Google 地圖）', icon: 'bike' },
         { value: 'car', label: '汽車', icon: 'car' },
       ],
@@ -120,15 +122,8 @@ export function openPlanner() {
     const rec = recent()
     const items = []
     if (active === 'from') items.push(placeCell(HERE, 0, 'here'))
-    items.push(
-      placeCell(
-        { name: DEMO.name, sub: `Demo 路線・步行 ${fmt.dist(DEMO.distance_m)}`, demo: true },
-        0,
-        'demo'
-      )
-    )
     results.innerHTML = `<div class="section-header">${
-      active === 'from' ? '選擇起點' : '建議'
+      active === 'from' ? '選擇起點' : '請輸入地點或地址'
     }</div><div class="list">${items.join('')}</div>
       ${
         rec.length
@@ -142,7 +137,7 @@ export function openPlanner() {
   async function search(q, my) {
     results.innerHTML = '<div class="section-header">搜尋中…</div>'
     try {
-      const near = from?.lat != null ? from : state.route?.start
+      const near = from?.here ? (current() || from) : from
       const rows = await api(
         `/api/geo/search?q=${encodeURIComponent(q)}${
           near ? `&lat=${near.lat}&lon=${near.lon}` : ''
@@ -210,15 +205,10 @@ export function openPlanner() {
     const k = b.dataset.k
     clearTimeout(timer)
     const my = ++seq
-    if (k === 'demo') {
-      setRoute(DEMO)
-      m.close()
-      return
-    }
     let p
     if (k === 'here') {
       try {
-        p = await currentPlace()
+        p = await here()
       } catch {
         return toastError('無法取得目前位置，請改用搜尋')
       }
@@ -246,7 +236,7 @@ export function openPlanner() {
     pick.disabled = true
     go.innerHTML = '計算路線中…'
     try {
-      if (from.here && from.lat == null && mode !== 'moto') from = await currentPlace()
+      if (from.here && mode !== 'moto') from = await here()
       if (!m.el.isConnected || m.el.classList.contains('out')) return
       const useMode = mode
       if (useMode === 'moto') {
@@ -259,12 +249,12 @@ export function openPlanner() {
         `/api/geo/route?from=${from.lat},${from.lon}&to=${to.lat},${to.lon}&mode=${useMode}`,
         { timeout: 40000 }
       )
-      if (!m.el.isConnected || m.el.classList.contains('out') || state.route !== cur) return
-      remember(from)
+      if (!m.el.isConnected || m.el.classList.contains('out') || (state.route !== cur && (!navigating || state.route?.end !== cur?.end))) return
+      if (!from.here) remember(from)
       remember(to)
       setRoute({
         name: `${from.name} → ${to.name}`,
-        start: { name: from.name, lat: from.lat, lon: from.lon },
+        start: { name: from.name, lat: from.lat, lon: from.lon, here: !!from.here },
         end: { name: to.name, lat: to.lat, lon: to.lon },
         points: r.points,
         distance_m: r.distance_m,
@@ -283,7 +273,7 @@ export function openPlanner() {
 
   // 預先取得目前位置，縮短送出路線時的等待。
   if (from?.here && from.lat == null) {
-    currentPlace()
+    Promise.resolve(here())
       .then((p) => {
         if (from?.here) {
           from = p

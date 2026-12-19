@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Capacitor } from '@capacitor/core'
-import { defaultServer, getServer, isIOSWebsite, websiteApiPath } from '../src/api.js'
+import { FIXED_SERVER_URL, defaultServer, getServer, isIOSWebsite, websiteApiPath } from '../src/api.js'
 
 const key = '/website-test-' + 'x'.repeat(40)
 globalThis.location = { origin: 'https://website.example', protocol: 'https:', port: '' }
@@ -15,10 +15,10 @@ test('website keeps the protected path and ignores a stale saved server', () => 
   assert.equal(getServer(), 'https://website.example' + key)
 })
 
-test('native Android retains its own configuration and no embedded website address', () => {
+test('public Android uses the locally configured server', () => {
   Capacitor.isNativePlatform = () => true
   assert.equal(websiteApiPath(), '')
-  assert.equal(defaultServer(), '')
+  assert.equal(defaultServer(), FIXED_SERVER_URL)
   assert.equal(getServer(), 'https://old-server.invalid')
 })
 

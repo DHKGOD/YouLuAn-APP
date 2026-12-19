@@ -127,3 +127,47 @@ test('逐步走近路口，只接受前方同方向候選，不報隔街或身�
   assert.equal(current.accepts({ ...road, lat: point(-20).latitude }), false)
   assert.equal(path({ ...point(7), accuracy: 50 }, 7000).accepts(road), false)
 })
+
+import { createJourney } from '../src/ride.js'
+
+test('只裁掉已走路段，後退不回填，低精度不結束，抵達只通知一次', () => {
+  const step = createJourney(original)
+  const fix = (m, t, accuracy=5) => step([25,121.02-m/100900],accuracy,t)
+  assert.equal(fix(80,0).progress.index,1)
+  assert.ok(fix(45,1000).progress.remaining < 46)
+  assert.equal(fix(52,2000).progress,undefined)
+  assert.ok(!fix(10,3000,35).arrived)
+  assert.ok(!fix(12,4000).arrived)
+  assert.ok(fix(5,5000).arrived)
+  assert.ok(!fix(3,6000).arrived)
+  assert.equal(original.points.length,2)
+})
+
+test('環狀路線經過終點旁不誤判', () => {
+  const step = createJourney({mode:'foot',points:[[25,121],[25.01,121],[25,121.0001]]})
+  step([25,121],4,1000)
+  assert.ok(!step([25,121.0001],4,2000).arrived)
+  assert.ok(!step([25,121.0001],4,3000).arrived)
+})
+
+test('前景預警補償定位延遲，停車或過期後不再往前推', () => {
+  const sample = createApproach()
+  const fix = (m, speed = 10) => ({latitude: 25 - m / 111320, longitude: 121, heading: 0, speed, accuracy: 5})
+  const road = { lat: 25, lon: 121 }
+  sample(fix(31), 0)
+  const path = sample(fix(21), 1000)
+  const first = path.warning(road, 13, 1500)
+  assert.ok(Math.abs(first.wait - 300) <= 1)
+  assert.ok(path.warning(road, 13, 1500 + first.wait).distance <= 13)
+  assert.equal(path.warning(road, 13, 2600), null)
+  assert.equal(sample(fix(16, 0), 1800).warning(road, 13, 2000).wait, undefined)
+})
+
+test('路口已經在身後或傳送定位期間已通過就不再警告', () => {
+  const sample = createApproach()
+  const fix = m => ({latitude: 25 - m / 111320, longitude: 121, heading: 0, speed: 12, accuracy: 5})
+  const road = { lat: 25, lon: 121 }
+  sample(fix(20), 0)
+  assert.equal(sample(fix(8), 1000).warning(road, 13, 1900), null)
+  assert.equal(sample(fix(-4), 2000).warning(road, 13, 2050), null)
+})

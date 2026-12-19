@@ -236,6 +236,11 @@ export function drawRoute(map, points) {
   fit()
   map.on('zoomend', fit)
   const group = L.featureGroup([shadow, casing, line]).addTo(map)
+  // 只裁掉畫面上的已走路線，完整座標仍供偏航、危險路口和重新導航使用。
+  group.trim = (point, index) => {
+    const rest = point ? [point, ...points.slice(index)] : points
+    group.eachLayer(layer => layer.setLatLngs(rest))
+  }
   group.on('remove', () => map.off('zoomend', fit))
   return group
 }

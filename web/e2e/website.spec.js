@@ -68,8 +68,8 @@ test('共用網址提供地圖、報告、排行和網頁設定', async ({ page 
       await settings.locator('[data-test]').click()
       await expect(settings.locator('.server-status')).toContainText('已連線')
       await expect(settings.locator('.ai-ver')).toContainText('情境預測')
-      await settings.locator('[data-family]').click()
-      await expect(page.getByText('長輩模式', { exact: true }).first()).toBeVisible()
+      await expect(settings.locator('[data-family]')).toHaveCount(0)
+      await expect(settings.locator('[data-emergency]')).toBeVisible()
       expect(errors).toEqual([])
 })
 

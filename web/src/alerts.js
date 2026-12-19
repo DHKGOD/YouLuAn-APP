@@ -7,46 +7,46 @@ const guardianPlugin = registerPlugin('Guardian')
 const ALERT_PREFS_KEY = 'alertPrefs'
 
 export const ALERT_STYLES = [
-  {
-    value: 'bubble',
-    label: '小球旁邊（推薦）',
-    hint: '從護航小球旁邊彈出，自動選左邊或右邊有空間的一側，不擋導航提示；沒有小球時改在螢幕上方',
-  },
-  {
-    value: 'island',
-    label: '螢幕上方（靈動島）',
-    hint: '狀態列下方的黑色膠囊；通知欄只留靜音紀錄',
-  },
-  {
-    value: 'both',
-    label: '靈動島＋通知橫幅',
-    hint: '兩種都跳（三星「簡要」彈出樣式下橫幅可能不會彈出）',
-  },
-  { value: 'banner', label: '只用通知橫幅', hint: '使用 Android 系統通知' },
+  { value: 'bubble', label: '小球' },
+  { value: 'banner', label: '通知橫幅' },
+  { value: 'none', label: '無' },
 ]
 export const ALERT_LEVELS = [
   { value: 'low', label: '所有危險路口' },
   { value: 'medium', label: '中風險以上' },
   { value: 'high', label: '只有高風險' },
 ]
-export const ALERT_DISTANCES = [
-  { value: 1, label: '標準', hint: '步行 60 公尺・騎車 120・開車 220' },
-  { value: 1.3, label: '提早', hint: '距離 ×1.3' },
-  { value: 1.6, label: '更早', hint: '距離 ×1.6' },
-]
+// 舊版儲存的是倍數，依原步行基準 60 公尺換算。
+function distanceMeters(saved) {
+  const value = saved.distanceMeters ?? (saved.distance || 1) * 60
+  return Number.isFinite(value) ? Math.max(10, Math.min(100, Math.round(value / 10) * 10)) : 60
+}
+
+function voiceVolume(saved) {
+  const value = Number(saved.voiceVolume)
+  return Number.isFinite(value) ? Math.max(20, Math.min(100, Math.round(value / 10) * 10)) : 100
+}
 
 const DEFAULTS = {
-  style: 'bubble',
+  style: 'banner',
   level: 'low',
-  distance: 1,
+  distanceMeters: 60,
+  stages: 1,
   voice: true,
+  voiceVolume: 100,
+  passVoice: true,
   sound: true,
   vibrate: true,
 }
 
 export function alertPrefs() {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(ALERT_PREFS_KEY) || '{}') }
+    const saved = JSON.parse(localStorage.getItem(ALERT_PREFS_KEY) || '{}') || {}
+    const prefs = { ...DEFAULTS, ...saved, distanceMeters: distanceMeters(saved), voiceVolume: voiceVolume(saved) }
+    delete prefs.distance
+    if (![1, 2, 3].includes(prefs.stages)) prefs.stages = 1
+    if (!ALERT_STYLES.some(item => item.value === prefs.style)) prefs.style = DEFAULTS.style
+    return prefs
   } catch {
     return { ...DEFAULTS }
   }
@@ -54,28 +54,20 @@ export function alertPrefs() {
 
 export async function setAlertPrefs(patch) {
   const preferences = { ...alertPrefs(), ...patch }
+  preferences.distanceMeters = distanceMeters(preferences)
+  preferences.voiceVolume = voiceVolume(preferences)
   try {
     localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify(preferences))
   } catch {
     /* 不影響使用 */
   }
+  window.dispatchEvent(new CustomEvent('alert-prefs', {detail: preferences}))
   await syncAlertPrefs()
   return preferences
 }
 
 /** 把偏好送到原生端（App 啟動時也呼叫一次）。 */
 export async function syncAlertPrefs() {
-  // 一次性遷移：舊版預設「靈動島」改成新預設「小球旁邊」（之後使用者自己選的會保留）
-  try {
-    if (!localStorage.getItem('alertStyleV2')) {
-      const saved = JSON.parse(localStorage.getItem(ALERT_PREFS_KEY) || 'null')
-      if (saved?.style === 'island')
-        localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify({ ...saved, style: 'bubble' }))
-      localStorage.setItem('alertStyleV2', '1')
-    }
-  } catch {
-    /* 不影響使用 */
-  }
   if (!isNative()) return
   try {
     await guardianPlugin.setAlertPrefs(alertPrefs())
@@ -89,5 +81,5 @@ const RANK = { low: 0, medium: 1, high: 2 }
 export const levelPasses = (level, prefs = alertPrefs()) => {
   const roadLevel = RANK[level] ?? 0
   const minimumLevel = RANK[prefs.level] ?? 0
-  return roadLevel >= minimumLevel
+  return prefs.style !== 'none' && roadLevel >= minimumLevel
 }

@@ -42,27 +42,13 @@ export function connectAppUpdate(page) {
         status.textContent = '下載中 ' + Math.round(received / total * 100) + '%'
       })
       status.textContent = '下載並驗證更新…'
-      const result = await AppUpdate.install({ server, versionCode: release.versionCode })
+      const result = await AppUpdate.install({ server, versionCode: release.versionCode, sha256: release.sha256 })
       status.textContent = result.confirmed ? '更新完成' : '請在 Android 安裝畫面確認'
     } catch (error) {
-      status.textContent = error.message || '更新失敗，請查看更新紀錄'
+      status.textContent = error.message || '更新失敗，請稍後再試'
     } finally {
       if (listener) await listener.remove().catch(() => {})
       check.disabled = false
-    }
-  })
-
-  $('[data-update-history]', page).addEventListener('click', async () => {
-    try {
-      const { text } = await AppUpdate.history()
-      const content = document.createElement('pre')
-      content.className = 't-footnote'
-      content.style.whiteSpace = 'pre-wrap'
-      content.style.userSelect = 'text'
-      content.textContent = text || '目前沒有更新紀錄。'
-      modal({ title: '更新紀錄', left: '關閉', content })
-    } catch {
-      toastError('無法讀取更新紀錄')
     }
   })
 }

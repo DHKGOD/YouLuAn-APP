@@ -49,8 +49,9 @@ def near(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180
          radius: int = Query(500, ge=50, le=5000, description="半徑（公尺）"),
          weather: Weather = Weather.all, period: Period = Period.all,
          limit: int = Query(30, ge=1, le=200),
+         min_accidents: int = Query(1, ge=1, le=1000, description="至少幾件事故（背景守候用 3，和地圖／導航一致）"),
          complete: bool = Query(False, description="取得半徑內全部路口，供範圍預覽與背景守護使用；不套用 limit")) -> dict[str, Any]:
-    p = {"lat": lat, "lon": lon, "radius": radius, "limit": limit,
+    p = {"lat": lat, "lon": lon, "radius": radius, "limit": limit, "minn": min_accidents,
          "dlat": radius / 111000, "dlon": radius / (111000 * max(0.2, abs(math.cos(math.radians(lat)))))}
     if db.postgis:
         dist = "ST_Distance(h.geom, ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography)"
@@ -61,7 +62,7 @@ def near(lat: float = Query(..., ge=-90, le=90), lon: float = Query(..., ge=-180
                  f"AND h.lon BETWEEN %(lon)s - %(dlon)s AND %(lon)s + %(dlon)s AND {dist} <= %(radius)s")
     # 排行保留筆數限制；守護與範圍預覽必須取得完整候選，避免低事故數的近處路口被遠處路口擠掉。
     limit_sql = "" if complete else "LIMIT %(limit)s"
-    sql = _hotspot_query(where, weather, period, distance=dist,
+    sql = _hotspot_query(where, weather, period, distance=dist, minimum="%(minn)s",
                          suffix=f"ORDER BY filtered_count DESC, h.risk_score DESC, h.id {limit_sql}")
     with db.conn() as c:
         rows = [_decorate(r) for r in c.execute(sql, p).fetchall()]

@@ -26,6 +26,7 @@
         <service
             android:name=".guardian.GuardianService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="location"
         />
 
@@ -53,10 +54,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 靈動島懸浮提醒：顯示在其他應用程式上層（使用者需在系統設定手動開啟） -->
+    <!-- 護航小球：顯示在其他應用程式上層（使用者需在系統設定手動開啟） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <queries>

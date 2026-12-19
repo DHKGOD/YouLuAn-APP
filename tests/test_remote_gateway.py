@@ -28,7 +28,7 @@ def gateway():
 
 @pytest.mark.parametrize("path", [
     "/api/reports", "/docs", "/.env", "/wrong/api/reports", "/錯誤/api/reports",
-    f"/{KEY}/api/admin/stats", f"/{KEY}/api/reports", f"/{KEY}/openapi.json", f"/{KEY}/../docs",
+    f"/{KEY}/api/reports", f"/{KEY}/openapi.json", f"/{KEY}/../docs",
 ])
 def test_private_or_unauthenticated_paths_never_reach_backend(gateway, path):
     client, requests = gateway
@@ -51,7 +51,7 @@ def test_api_query_is_forwarded_without_access_code_or_credentials(gateway):
 
 def test_phone_preflight_and_health_hide_private_backend_details(gateway):
     client, requests = gateway
-    result = client.options(f"/{KEY}/api/routes", headers={"Origin": "http://localhost"})
+    result = client.options(f"/{KEY}/api/hotspots/route", headers={"Origin": "http://localhost"})
     assert result.status_code == 204
     assert result.headers["access-control-allow-origin"] == "http://localhost"
     assert requests == []
@@ -62,30 +62,28 @@ def test_phone_preflight_and_health_hide_private_backend_details(gateway):
 
 def test_unknown_browser_origin_is_rejected(gateway):
     client, requests = gateway
-    assert client.get(f"/{KEY}/api/routes", headers={"Origin": "https://untrusted.invalid"}).status_code == 403
+    assert client.get(f"/{KEY}/api/hotspots/route", headers={"Origin": "https://untrusted.invalid"}).status_code == 403
     assert requests == []
 
 
-def test_only_share_lookup_forwards_the_validated_tunnel_ip(gateway):
+def test_family_endpoints_removed(gateway):
     client, requests = gateway
+    assert client.post(f"/{KEY}/api/routes", json={}).status_code == 404
+    assert client.get(f"/{KEY}/api/routes/ABCDEF").status_code == 404
+    assert requests == []
     headers = {"CF-Connecting-IP": "192.0.2.5", "X-Forwarded-For": "192.0.2.101"}
-    assert client.get(f"/{KEY}/api/routes/ABCDEF", headers=headers).status_code == 200
-    assert requests[-1].headers["X-Forwarded-For"] == "192.0.2.5"
     assert client.get(f"/{KEY}/api/hotspots/top", headers=headers).status_code == 200
-    assert "X-Forwarded-For" not in requests[-1].headers
-    headers["CF-Connecting-IP"] = "192.0.2.5, 192.0.2.7"
-    assert client.get(f"/{KEY}/api/routes/ABCDEF", headers=headers).status_code == 200
     assert "X-Forwarded-For" not in requests[-1].headers
 
 
 def test_route_json_and_request_limits(gateway):
     client, requests = gateway
-    result = client.post(f"/{KEY}/api/routes", json={"lat": 25, "lon": 121})
+    result = client.post(f"/{KEY}/api/hotspots/route", json={"lat": 25, "lon": 121})
     assert result.status_code == 200
     assert requests[0].content == b'{"lat":25,"lon":121}'
     requests.clear()
-    assert client.post(f"/{KEY}/api/routes", content=b"x").status_code == 415
-    assert client.post(f"/{KEY}/api/routes", content=b"x" * (MAX_BODY + 1),
+    assert client.post(f"/{KEY}/api/hotspots/route", content=b"x").status_code == 415
+    assert client.post(f"/{KEY}/api/hotspots/route", content=b"x" * (MAX_BODY + 1),
                        headers={"Content-Type": "application/json"}).status_code == 413
     assert client.post(f"/{KEY}/api/health", json={}).status_code == 405
     assert requests == []
@@ -174,3 +172,9 @@ def test_gateway_cannot_become_an_arbitrary_remote_proxy():
             create_gateway(KEY, target)
     with pytest.raises(ValueError):
         create_gateway("short")
+
+
+def test_admin_stats_is_forwarded_for_database_page(gateway):
+    client, requests = gateway
+    assert client.get(f"/{KEY}/api/admin/stats").status_code == 200
+    assert requests[0].url.path == "/api/admin/stats"

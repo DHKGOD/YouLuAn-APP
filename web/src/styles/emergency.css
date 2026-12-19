@@ -1,165 +1,77 @@
-.emergency-guide {
-  --rescue-accent: #a62b38;
-  --police-accent: #245c91;
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-  padding-inline: 20px;
+.modal-body.emergency-guide {
+  padding-inline: clamp(14px, 5vw, 24px);
   color: var(--label);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .emergency-guide {
-    --rescue-accent: #ffa8ac;
-    --police-accent: #a8cbf4;
-  }
-}
-
-:root[data-theme="dark"] .emergency-guide {
-  --rescue-accent: #ffa8ac;
-  --police-accent: #a8cbf4;
-}
-
-.emergency-actions,
-.emergency-card,
-.emergency-steps,
-.emergency-footer {
-  flex: none;
-}
-
-.emergency-actions {
-  padding-top: 6px;
-}
-
-.emergency-guide h2,
-.emergency-guide h3,
-.emergency-guide p,
-.emergency-guide ul {
-  margin: 0;
-}
-
-.emergency-actions h2 {
-  font-size: clamp(25px, 6vw, 32px);
-  font-weight: 750;
-  line-height: 1.18;
-  margin-bottom: 8px;
-}
-
-.emergency-guide p {
-  font-size: 15px;
   line-height: 1.55;
 }
-
-.emergency-guide p + p {
-  margin-top: 6px;
-}
-
+.emergency-guide > * { max-width: 520px; margin: 0 auto 20px; }
+.emergency-guide :is(h2,h3,h4,p) { margin: 0; }
+.emergency-guide h2 { font-size: 20px; line-height: 1.35; letter-spacing: .02em; }
+.emergency-guide p { font-size: 15px; margin-top: 6px; }
+.emergency-actions h2 { font-size: clamp(23px, 6.5vw, 30px); }
 .emergency-calls {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin: 14px 0 9px;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 12px;
+  margin-top: 16px;
 }
-
 .emergency-call {
-  color: var(--dial-accent);
-  background: color-mix(in srgb, var(--dial-accent) 10%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--dial-accent) 22%, var(--card));
-  border-radius: 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 12px 15px;
-  min-height: 78px;
+  padding: 14px 4px 12px;
+  border-radius: 18px;
+  background: #ae3847;
+  color: white;
   text-decoration: none;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .06em;
 }
-
-.emergency-call.rescue {
-  --dial-accent: var(--rescue-accent);
-}
-
-.emergency-call.police {
-  --dial-accent: var(--police-accent);
-}
-
+.emergency-call.police { background: #195988; }
+.emergency-call:active { transform: scale(.97); }
 .emergency-call strong {
-  font-family: var(--font-rounded);
-  font-size: 34px;
-  font-weight: 750;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 5px;
+  font: 750 34px/1.1 var(--font-rounded);
+  letter-spacing: .02em;
 }
-
-.emergency-call span {
-  font-size: 14px;
-  margin-top: 5px;
+.emergency-guide .emergency-note { margin-top: 8px; color: var(--label-2); text-align: center; font-size: 13px; }
+.emergency-error { color: var(--red); }
+.emergency-report, .emergency-steps article {
+  padding: 16px;
+  background: var(--card);
+  border-radius: 18px;
+}
+.emergency-report h2 { font-size: 16px; color: var(--label-2); }
+.emergency-report blockquote {
+  border-left: 3px solid #269985;
+  padding-left: 12px;
+  margin: 12px 0;
+  font-size: clamp(16px, 4.4vw, 19px);
+  line-height: 1.7;
   font-weight: 650;
 }
-
-.emergency-guide .emergency-note,
-.emergency-guide .emergency-error,
-.emergency-footer {
-  font-size: 13px;
+.emergency-report p { font-size: 14px; }
+.emergency-steps { counter-reset: step; }
+.emergency-steps article { margin-top: 10px; }
+.emergency-steps h3 { display: flex; align-items: center; gap: 9px; font-size: 17px; }
+.emergency-steps h3::before {
+  counter-increment: step;
+  content: counter(step);
+  flex: none;
+  width: 25px;
+  line-height: 25px;
+  text-align: center;
+  border-radius: 50%;
+  background: #176c61;
+  color: white;
+  font-size: 14px;
 }
-
-.emergency-note {
-  color: var(--label-2);
-}
-
-.emergency-error {
-  color: var(--rescue-accent);
-}
-
-.emergency-card {
-  background: var(--card);
-  border-radius: var(--radius);
-}
-
-.emergency-report {
-  padding: 14px 16px;
-}
-
-.emergency-report h2,
-.emergency-steps h2 {
-  font-size: 17px;
-  margin-bottom: 6px;
-  font-weight: 700;
-}
-
-.emergency-steps h2 {
-  margin-bottom: 8px;
-}
-
-.emergency-step {
-  padding: 12px 16px;
-}
-
-.emergency-step + .emergency-step {
-  border-top: 1px solid var(--sep);
-}
-
-.emergency-step h3 {
-  font-size: 15px;
-  font-weight: 700;
-  margin-bottom: 4px;
-}
-
-.emergency-footer {
-  color: var(--label-2);
-  line-height: 1.6;
-}
-
-.emergency-footer ul {
-  padding-inline-start: 18px;
-  margin-top: 6px;
-}
-
-.emergency-footer a {
-  color: inherit;
-  text-underline-offset: 3px;
-}
-
+.emergency-guide .emergency-steps h4 { font-size: 15px; margin-top: 14px; }
+.emergency-steps h4::before { content: ''; display: inline-block; margin-right: 8px; width: 9px; height: 9px; background: #dc5955; border-radius: 50%; }
+.emergency-steps h4 + p + h4 { padding-top: 12px; border-top: 1px solid var(--sep); }
+.emergency-steps h4 + p + h4::before { background: #269985; }
 .emergency-footer details {
   background: var(--card);
   border-radius: var(--radius);
@@ -179,3 +91,43 @@
   margin: 10px 0;
   text-decoration: none;
 }
+
+body:has(.emergency-guide) .toast-wrap,
+body:has(.emergency-guide) .risk-bubble { display: none; }
+
+.warning-distance { margin: 10px 0; }
+.warning-distance summary { color: var(--blue); padding: 10px 0; cursor: pointer; font-weight: 600; }
+.warning-distance dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  margin: 0;
+  font-size: 14px;
+}
+.warning-distance :is(dt,dd) { padding: 8px 0; border-top: 1px solid var(--sep); }
+.warning-distance dd { margin: 0 0 0 10px; font-weight: 700; text-align: right; }
+.evidence-tips {
+  margin-top: 12px;
+  padding: 10px;
+  font-size: 14px;
+  line-height: 1.85;
+  background: var(--fill);
+  border-radius: 12px;
+}
+.evidence-tips b { margin-right: .6em; }
+.claim-timeline { padding: 18px 16px; border-radius: 18px; margin-top: 12px; background: var(--card); }
+.claim-timeline article { position: relative; padding: 0 0 20px 19px; margin-left: 5px; }
+.claim-timeline article:not(:last-of-type) { border-left: 2px solid var(--sep); }
+.claim-timeline article::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: -6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #269985;
+}
+.claim-timeline article span { font-size: 14px; font-weight: 650; color: var(--label-2); }
+.claim-timeline h3 { font-size: 17px; margin-top: 4px; }
+.claim-timeline > p { border-top: 1px solid var(--sep); padding-top: 14px; font-size: 14px; }
+.claim-timeline a { margin-top: 12px; text-decoration: none; }

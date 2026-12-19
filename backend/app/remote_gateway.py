@@ -21,11 +21,11 @@ MAX_BODY = 256 * 1024
 MAX_RESPONSE = 4 * 1024 * 1024
 ORIGINS = {"http://localhost", "https://localhost", "capacitor://localhost"}
 GET_PATHS = re.compile(
-    r"api/(?:health|meta|hotspots/(?:near|top|areas|\d+/report)|"
+    r"api/(?:health|meta|admin/stats|hotspots/(?:near|top|areas|\d+/report)|"
     r"ai/(?:models|hotspots/\d+/causes|predictions/\d+)|geo/(?:search|route)|"
-    r"weather/now|routes/[A-Za-z0-9]{6})"
+    r"weather/now)"
 )
-POST_PATHS = {"api/routes", "api/hotspots/route"}
+POST_PATHS = {"api/hotspots/route"}
 EXTERNAL_PATHS = {"api/geo/search", "api/geo/route", "api/weather/now"}
 # 留出 FastAPI 同步執行緒給一般請求。外部服務慢時，只占用部分名額。
 MAX_IN_FLIGHT = 24
@@ -34,7 +34,7 @@ MAX_SEARCH_IN_FLIGHT = 3
 
 
 def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
-                   transport=None, rate_limit: int = 360, web_root: Path | None = None,
+                   transport=None, rate_limit: int = 1800, web_root: Path | None = None,
                    android_update_root: Path | None = None) -> FastAPI:
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", secret):
         raise ValueError("外出連線通行碼尚未設定")
@@ -98,8 +98,11 @@ def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
                 return Response(status_code=404)
             try:
                 data, content_type = website_asset(web_root, path, secret)
+                # Vite 產生的 assets/ 檔名含雜湊，內容不會變，可長期快取；index.html 仍每次重抓。
+                cache = ('public, max-age=31536000, immutable' if path.startswith('assets/')
+                         else 'no-store')
                 return Response(data, media_type=content_type, headers={
-                    'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+                    'Cache-Control': cache, 'Referrer-Policy': 'no-referrer',
                     'X-Content-Type-Options': 'nosniff'})
             except (OSError, ValueError):
                 return Response(status_code=404)
@@ -166,9 +169,6 @@ def create_gateway(secret: str, upstream: str = "http://127.0.0.1:8000", *,
         upstream_headers = {}
         if request.method == "POST":
             upstream_headers["Content-Type"] = "application/json"
-        if visitor != "shared" and request.method == "GET" and path.startswith("api/routes/"):
-            # 只有分享代碼的防猜測功能需要來源 IP。Uvicorn 僅信任本機入口。
-            upstream_headers["X-Forwarded-For"] = visitor
         try:
             async with request.app.state.client.stream(
                 request.method, url, content=bytes(body), headers=upstream_headers

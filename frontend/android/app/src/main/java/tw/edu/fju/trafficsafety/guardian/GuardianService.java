@@ -12,6 +12,9 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.speech.tts.UtteranceProgressListener;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,7 +27,9 @@ import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
+import com.google.android.gms.location.CurrentLocationRequest;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import androidx.core.location.LocationCompat;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationResult;
@@ -56,7 +61,6 @@ public class GuardianService extends Service {
     static final String TAG = "Guardian";
     static final String CH_STATUS = "guardian_status";
     static final String CH_ALERT = "guardian_alert";
-    static final String CH_HISTORY = "guardian_history";
     // Android 8 以上聲音、震動綁在通知頻道上，所以依設定組合各用一個頻道
     static final String CH_ALERT_V = "guardian_alert_vibrate";   // 只震動
     static final String CH_ALERT_S = "guardian_alert_sound";     // 只有聲音
@@ -90,25 +94,44 @@ public class GuardianService extends Service {
     private String pendingSpeech;
     private long speechAt, requestedAt;
     private boolean speechInitialized;
-    private Location previousFix, possibleJump, displayedFix;
+    private Location previousFix, possibleJump, displayedFix, precedingFix;
     private int lastAlertId;
-    private IslandOverlay island;
     private EscortBubble bubble;   // 導航護航浮動小圖示（有懸浮權限時常駐）
-    private boolean elder;
 
     // 模擬（展示用）：沿路線移動
-    static final long SIM_TICK_MS = 500;   // 半秒前進一次，快速模擬時也不會跳過路口的提醒範圍
+    static final long SIM_TICK_MS = 250;   // 4 Hz 高頻模擬，確保定位精準、不跳過路口或延遲「通過」
+    static final float SPEECH_RATE = 1.22f; // 俐落語速：確保預警在進入路口前完整播完
     private List<double[]> simRoute;
     private double simSpeed = 1.4, simDist;
     private double[] simCum;
     private Runnable simTick;
     private boolean phoneSimulation;
+    private PhoneMockLocation phoneMock;
+    private boolean restoringPhoneLocation;
+    private static volatile JSONObject lastPhoneRestore;
+    private static long lastPhoneRestoreAt;
+    private int mockFixCount, fusedFixCount;
+    private GuardianEngine.SimulationClock clock;
+    private Location movementCandidate;
+    private int movementCount;
+    private LocationCallback mockObserver;
+    private int confirmedFixes;
+    private long lastConfirmation;
+    private boolean fusedFixPending;
+    private int fusedFixSequence;
+    private android.os.PowerManager.WakeLock simulationWakeLock;
+    private Location lastMockFix;
     private int simulationRun;
     // 跨服務重啟也要先退出上一輪模擬，再開啟下一輪。
     private static com.google.android.gms.tasks.Task<Void> mockModeChange =
             com.google.android.gms.tasks.Tasks.forResult(null);
     private String source = "guardian";    // guardian：背景守護；walk：App 內模擬行走切到背景時接手
     private boolean fixedHotspots;          // 使用 App 傳來的路線危險路口，不向伺服器下載
+    private boolean loadFailed;             // 最近一次下載附近路口失敗（介面顯示警告）
+    static final int MIN_GUARDIAN_ACCIDENTS = 3; // 和地圖／導航一致：至少 3 件事故才提醒
+    private AudioManager audio;
+    private AudioFocusRequest focusRequest;
+    private volatile String speakingId;
 
     public static boolean isRunning() {
         return instance != null;
@@ -121,8 +144,16 @@ public class GuardianService extends Service {
         appVisible = visible;
         GuardianService s = instance;
         if (s != null && s.bubble != null) {
+            s.setSpeedOverlay(s.mapsSimulation);
             s.bubble.setHidden(visible);
-            if (!visible && "bubble".equals(alertPrefs(s).getString("style", "bubble"))) s.bubble.show();
+            if (!visible && "bubble".equals(alertPrefs(s).getString("style", "bubble"))) {
+                s.bubble.show();
+                if (!Double.isNaN(s.lastLat) && !Double.isNaN(s.lastLon)) {
+                    Object[] nb = s.engine.nearest(s.lastLat, s.lastLon);
+                    if (nb == null) s.bubble.update(-1, "low");
+                    else s.bubble.update((int) Math.round((double) nb[1]), ((GuardianEngine.Hotspot) nb[0]).level);
+                }
+            }
         }
     }
 
@@ -131,7 +162,6 @@ public class GuardianService extends Service {
         super.onCreate();
         instance = this;
         createChannels(this);
-        island = new IslandOverlay(this);
         bubble = new EscortBubble(this);
         bubble.setHidden(appVisible);
         fused = LocationServices.getFusedLocationProviderClient(this);
@@ -143,8 +173,14 @@ public class GuardianService extends Service {
                 if (r < 0) r = tts.setLanguage(Locale.CHINESE);
                 ttsReady = r >= 0;
                 tts.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 會暫時壓低其他 App（如導航）的聲音
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 搭配音訊焦點暫時壓低音樂
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { releaseSpeechFocus(id); }
+                    @Override public void onError(String id) { releaseSpeechFocus(id); }
+                    @Override public void onStop(String id, boolean interrupted) { releaseSpeechFocus(id); }
+                });
             }
             if (pendingSpeech != null && System.currentTimeMillis() - speechAt < 6000)
                 speak(pendingSpeech);
@@ -156,7 +192,7 @@ public class GuardianService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "stop-mock-navigation".equals(intent.getAction())) {
-            if (phoneSimulation) stopSelf();
+            if (phoneSimulation) finishPhoneSimulation();
             return START_NOT_STICKY;
         }
         Notification n = statusNotification("守護中", "正在取得位置…");
@@ -166,19 +202,25 @@ public class GuardianService extends Service {
             startForeground(ID_STATUS, n);
         }
         SharedPreferences sp = getSharedPreferences("guardian", MODE_PRIVATE);
+        main.removeCallbacks(approachCheck);
         if (intent != null) {
+            lastPhoneRestore = null;
+            restoringPhoneLocation = false;
+            clearPhoneCheckpoint();
+            engine.resetAlerts(); // 每次重新開始都可再提醒同一路口（現場重跑不漏報）
             server = intent.getStringExtra("server") != null ? intent.getStringExtra("server") : server;
             engine.setUserMode(intent.getStringExtra("mode"));
-            elder = intent.getBooleanExtra("elder", false);
             String sim = intent.getStringExtra("simulate");
             simSpeed = intent.getDoubleExtra("simSpeed", 1.4);
-            sp.edit().putString("server", server).putString("mode", engine.getUserMode()).putBoolean("elder", elder).apply();
+            sp.edit().putString("server", server).putString("mode", engine.getUserMode()).apply();
             source = intent.getStringExtra("source") != null ? intent.getStringExtra("source") : "guardian";
+            setRouteFilter(intent.getStringExtra("routeIds"));
             applyFixedHotspots(intent.getStringExtra("simHotspots"), intent.getStringExtra("simSkip"));
             stopSimulation();
             phoneSimulation = intent.getBooleanExtra("mockLocation", false);
             lastLat = lastLon = Double.NaN;
-            previousFix = possibleJump = displayedFix = null;
+            precedingFix = previousFix = possibleJump = displayedFix = movementCandidate = null;
+            movementCount = 0;
             engine.resetDirection();
             lastStatusAt = 0;
             if (sim != null && !sim.isEmpty()) {
@@ -186,47 +228,147 @@ public class GuardianService extends Service {
                     fused.removeLocationUpdates(callback);
                     callback = null;
                 }
-                startSimulation(sim, intent.getParcelableExtra("started"));
-            } else startLocationUpdates();
+                startSimulation(sim, intent.getParcelableExtra("started"), 0);
+            } else {
+                // 離開系統模擬後，先等 Play 服務退出 mock mode 再監聽實際位置。
+                int run = simulationRun;
+                mockModeChange.addOnCompleteListener(task -> {
+                    if (instance != this || run != simulationRun) return;
+                    if (!task.isSuccessful()) Log.w(TAG, "模擬模式已由系統清除或權限已變更", task.getException());
+                    startLocationUpdates();
+                    android.os.ResultReceiver started = intent.getParcelableExtra("started");
+                    if (started != null) started.send(callback != null ? 1 : 0, null);
+                });
+            }
         } else {
             // 系統回收後以 START_STICKY 重新建立服務時 intent 為 null（Codex 審查 #1）：
             // 從儲存的設定恢復實際定位守護；展示模擬沒有意義，直接結束，避免顯示「守護中」卻沒有在定位
-            if (sp.getBoolean("simulating", false)) {
-                if (sp.getBoolean("phoneSimulation", false))
-                    mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(false));
-                stopSelf();
-                return START_NOT_STICKY;
-            }
+            server = sp.getString("server", "");
             engine.setUserMode(sp.getString("mode", "auto"));
-            elder = sp.getBoolean("elder", false);
-            startLocationUpdates();
+            if (sp.getBoolean("simulating", false)) {
+                if (!sp.getBoolean("phoneSimulation", false)) {
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+                new PhoneMockLocation(this).recover();
+                phoneSimulation = true;
+                String route = sp.getString("mockRoute", "");
+                long elapsed = android.os.SystemClock.elapsedRealtime() - sp.getLong("mockStarted", -1);
+                if (route.isEmpty() || elapsed < 0 || elapsed > 7200000) {
+                    finishPhoneSimulation();
+                    return START_NOT_STICKY;
+                }
+                source = "mock-navigation";
+                simSpeed = sp.getFloat("mockSpeed", 1.4f);
+                startSimulation(route, null, elapsed);
+            } else startLocationUpdates();
         }
-        // 長輩模式：提醒距離 ×1.3、語音放慢
         applyAlertPrefs();
-        if (tts != null) tts.setSpeechRate(elder ? 0.85f : 1.0f);
+        if (tts != null) tts.setSpeechRate(SPEECH_RATE);
         sp.edit().putBoolean("simulating", simRoute != null).putBoolean("phoneSimulation", phoneSimulation).apply();
         if ("bubble".equals(alertPrefs(this).getString("style", "bubble"))) bubble.show();
-        if (intent != null && !phoneSimulation) {
+        if (intent != null && simRoute != null && !phoneSimulation) {
             android.os.ResultReceiver started = intent.getParcelableExtra("started");
             if (started != null) started.send(callback != null || simRoute != null ? 1 : 0, null);
         }
         publish();
-        return START_STICKY;
+        return START_NOT_STICKY;
+    }
+
+    /** 使用者從最近應用程式清單滑掉有路安時，立即徹底結束模擬、守護、所有懸浮球與服務（按 Home 切背景不會觸發此回呼）。 */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        shutdownCompletely();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    /** 從 Google 地圖綠色懸浮球點擊「結束」：立即完整結束模擬並清理所有資源與同步前端狀態。 */
+    void stopSimulationFromBubble() {
+        shutdownCompletely();
+    }
+
+    /** 100% 徹底關閉：停止模擬與真實定位、移除所有懸浮球、撤除 Mock GPS、中斷語音並釋放音訊焦點、清除全部通知並結束前景服務。 */
+    void shutdownCompletely() {
+        Runnable action = () -> {
+            main.removeCallbacksAndMessages(null);
+            restoringPhoneLocation = false;
+            lastPhoneRestore = null;
+            clearPhoneCheckpoint();
+            getSharedPreferences("guardian", MODE_PRIVATE).edit()
+                    .putBoolean("simulating", false).putBoolean("phoneSimulation", false).apply();
+            stopSimulation();
+            try {
+                new PhoneMockLocation(this).recover();
+            } catch (Exception ignored) { }
+            if (rateBubble != null) {
+                rateBubble.hide();
+                rateBubble = null;
+            }
+            if (bubble != null) bubble.remove();
+            if (callback != null) {
+                fused.removeLocationUpdates(callback);
+                callback = null;
+            }
+            if (tts != null) tts.stop();
+            pendingSpeech = null;
+            speakingId = null;
+            abandonSpeechFocus();
+            try {
+                NotificationManagerCompat nm = NotificationManagerCompat.from(this);
+                nm.cancel(ID_STATUS);
+                if (lastAlertId != 0) nm.cancel(lastAlertId);
+                nm.cancelAll();
+            } catch (Exception ignored) { }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
+                else stopForeground(true);
+            } catch (Exception ignored) { }
+            StatusListener currentListener = listener;
+            if (currentListener != null) {
+                try { currentListener.onStatus(idleStatus()); } catch (Exception ignored) { }
+            }
+            stopSelf();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run();
+        else main.post(action);
     }
 
     @Override
     public void onDestroy() {
+        main.removeCallbacksAndMessages(null);
         stopSimulation();
-        if (island != null) island.removeNow();
+        if (rateBubble != null) {
+            rateBubble.hide();
+            rateBubble = null;
+        }
         if (bubble != null) bubble.remove();
-        if (callback != null) fused.removeLocationUpdates(callback);
-        if (tts != null) tts.shutdown();
+        if (callback != null) {
+            fused.removeLocationUpdates(callback);
+            callback = null;
+        }
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
+        pendingSpeech = null;
+        speakingId = null;
+        abandonSpeechFocus();
+        try {
+            NotificationManagerCompat nm = NotificationManagerCompat.from(this);
+            nm.cancel(ID_STATUS);
+            if (lastAlertId != 0) nm.cancel(lastAlertId);
+        } catch (Exception ignored) { }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
+            else stopForeground(true);
+        } catch (Exception ignored) { }
         io.shutdownNow();
         instance = null;
         StatusListener l = listener;
         if (l != null) {
             try {
-                l.onStatus(new JSONObject().put("running", false));
+                l.onStatus(idleStatus());
             } catch (Exception ignored) {
                 // 畫面可能已離開；服務仍需完成停止與資源釋放。
             }
@@ -244,31 +386,52 @@ public class GuardianService extends Service {
     @SuppressLint("MissingPermission") // 外掛啟動服務前已確認定位權限
     private void startLocationUpdates() {
         if (callback != null) fused.removeLocationUpdates(callback);
-        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000)
-                .setMinUpdateIntervalMillis(500).setMinUpdateDistanceMeters(0)
+        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 300)
+                .setMinUpdateIntervalMillis(200).setMaxUpdateDelayMillis(0).setMinUpdateDistanceMeters(0)
                 .setMaxUpdateAgeMillis(0).setWaitForAccurateLocation(false).build();
         callback = new LocationCallback() {
             @Override
             public void onLocationResult(@NonNull LocationResult result) {
                 if (callback != this) return;
+                main.removeCallbacks(approachCheck);
                 Location l = result.getLastLocation();
-                if (l == null || !l.hasAccuracy() || l.getAccuracy() > 60) {
+                if (l == null || LocationCompat.isMock(l) || !l.hasAccuracy() || l.getAccuracy() > 60) {
                     return;
                 }
                 long age = android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos();
-                if (age < 0 || age > 10_000_000_000L) return;
+                if (age < 0 || age > 1_500_000_000L) return;
                 if (previousFix != null && l.getElapsedRealtimeNanos() <= previousFix.getElapsedRealtimeNanos()) return;
                 if (previousFix != null && improbableJump(previousFix, l)
                         && (possibleJump == null || improbableJump(possibleJump, l))) {
                     possibleJump = l;
                     return;
                 }
+                precedingFix = possibleJump == null ? previousFix : null;
                 previousFix = l;
                 possibleJump = null;
-                // GPS 靜止時也會晃動。保留上一筆顯示位置，直到位移超過精度容差。
-                if (displayedFix == null || l.distanceTo(displayedFix) >=
-                        GuardianEngine.movementThreshold(displayedFix.getAccuracy(), l.getAccuracy(), l.hasSpeed() ? l.getSpeed() : -1)) {
+                if (displayedFix == null || l.getAccuracy() + 8f < displayedFix.getAccuracy()) {
                     displayedFix = l;
+                    movementCandidate = null;
+                    movementCount = 0;
+                }
+                double speed = l.hasSpeed() ? l.getSpeed() : -1;
+                double metres = l.distanceTo(displayedFix);
+                if (consistentMotion(l) && l.getAccuracy() <= 15 && metres >= 1) {
+                    displayedFix = l;
+                    movementCandidate = null;
+                    movementCount = 0;
+                } else if (metres < GuardianEngine.movementThreshold(displayedFix.getAccuracy(), l.getAccuracy(), speed)) {
+                    movementCount = 0;
+                    movementCandidate = null;
+                } else {
+                    if (movementCandidate == null || l.distanceTo(movementCandidate) > Math.max(10, l.getAccuracy()))
+                        movementCount = 0;
+                    movementCandidate = l;
+                    if (GuardianEngine.acceptMovement(metres, displayedFix.getAccuracy(), l.getAccuracy(), speed, ++movementCount)) {
+                        displayedFix = l;
+                        movementCandidate = null;
+                        movementCount = 0;
+                    }
                 }
                 onPosition(displayedFix.getLatitude(), displayedFix.getLongitude(), l.hasSpeed() ? l.getSpeed() : -1);
                 publish();
@@ -290,15 +453,23 @@ public class GuardianService extends Service {
     }
 
     private void onPosition(double lat, double lon, double speed) {
+        onPosition(lat, lon, speed, Double.NaN);
+    }
+
+    private void onPosition(double lat, double lon, double speed, double routeHeading) {
         double fromLat = lastLat, fromLon = lastLon;
         lastLat = lat;
         lastLon = lon;
         maybeReload(lat, lon);
         long now = System.currentTimeMillis();
         if (simRoute != null) {
-            double heading = Math.toDegrees(Math.atan2((lon - fromLon) * Math.cos(Math.toRadians(lat)), lat - fromLat));
-            GuardianEngine.Alert a = engine.onGps(lat, lon, speed, now, 5, heading, h -> levelPasses(this, h.level));
-            if (a != null) alert(a);
+            boolean reversing = clock != null && clock.reverse;
+            if (!reversing && speed > 0) {
+                double heading = Double.isFinite(routeHeading) ? routeHeading
+                        : Math.toDegrees(Math.atan2((lon - fromLon) * Math.cos(Math.toRadians(lat)), lat - fromLat));
+                GuardianEngine.Alert a = engine.onGps(lat, lon, speed, now, 5, heading, h -> levelPasses(this, h.level));
+                if (a != null) alert(a);
+            }
         } else checkGps();
         if (now - lastStatusAt > 3000) {
             lastStatusAt = now;
@@ -308,7 +479,7 @@ public class GuardianService extends Service {
 
     // ---------------------------------------------------------------- 模擬（展示用）
 
-    private void startSimulation(String json, android.os.ResultReceiver started) {
+    private void startSimulation(String json, android.os.ResultReceiver started, long elapsed) {
         try {
             JSONArray arr = new JSONArray(json);
             simRoute = new ArrayList<>();
@@ -323,37 +494,59 @@ public class GuardianService extends Service {
                 simCum[i] = simCum[i - 1] + GuardianEngine.distance(a[0], a[1], b[0], b[1]);
             }
             if (!(simCum[simCum.length - 1] > 0)) throw new IllegalArgumentException("路線長度必須大於零");
-            simDist = 0;
+            clock = new GuardianEngine.SimulationClock();
+            clock.speed = simSpeed;
+            if (started == null && phoneSimulation) {
+                SharedPreferences prefs = getSharedPreferences("guardian", MODE_PRIVATE);
+                clock.metres = prefs.getFloat("mockBase", 0);
+                clock.paused = prefs.getBoolean("mockPaused", false);
+                clock.reverse = prefs.getBoolean("mockReversed", false);
+            }
+            simDist = Math.max(0, Math.min(simCum[simCum.length - 1], clock.distance(elapsed)));
             simTick = new Runnable() {
                 @Override public void run() {
                     if (simTick != this || simRoute == null) return;
-                    simDist += simSpeed * SIM_TICK_MS / 1000.0;
                     double total = simCum[simCum.length - 1];
-                    if (simDist >= total) {
-                        double[] end = simRoute.get(simRoute.size() - 1);
-                        if (phoneSimulation) {
-                            int run = simulationRun;
-                            sendMockPosition(end, 0).addOnCompleteListener(task -> {
-                                if (simulationRun == run) stopSelf();
-                            });
+                    long nowMono = android.os.SystemClock.elapsedRealtime();
+                    if (phoneSimulation) {
+                        simDist = clock.distance(nowMono);
+                    } else {
+                        simDist += simSpeed * SIM_TICK_MS / 1000.0;
+                    }
+                    if (phoneSimulation && clock.reverse && simDist <= 0) {
+                        simDist = 0;
+                        clock.change(nowMono, simSpeed, true, false);
+                        clock.metres = 0;
+                        engine.resetAlerts();
+                        engine.resetDirection();
+                        saveClock();
+                        if (rateBubble != null) rateBubble.refresh();
+                        publish();
+                    }
+                    boolean arrived = !(phoneSimulation && clock.reverse) && simDist >= total;
+                    simDist = Math.max(0, Math.min(total, simDist));
+                    double[] point = positionAt(simDist);
+                    float bearing = GuardianEngine.routeBearing(simRoute, simCum, simDist, phoneSimulation && clock.reverse);
+                    double effectiveSpeed = arrived || (phoneSimulation && clock.paused) ? 0 : simSpeed;
+                    if (phoneSimulation) {
+                        try {
+                            Location fix = makeMockFix(point, effectiveSpeed, bearing);
+                            phoneMock.send(fix);
+                            mockFixCount++;
+                            sendFusedInBackground(fix);
+                        } catch (IllegalArgumentException | SecurityException error) {
+                            Log.w(TAG, "Android 測試定位已中斷", error);
+                            finishPhoneSimulation();
+                            return;
                         }
-                        onPosition(end[0], end[1], 0);
+                    }
+                    onPosition(point[0], point[1], effectiveSpeed, bearing);
+                    if (phoneSimulation && appVisible) publish();
+                    if (arrived) {
                         speak("模擬結束，已抵達目的地");
-                        if (!phoneSimulation) stopSelf();
-                        return;
-                    }
-                    double[] p = positionAt(simDist);
-                    onPosition(p[0], p[1], simSpeed);
-                    if (!phoneSimulation) {
-                        main.postDelayed(this, SIM_TICK_MS);
-                        return;
-                    }
-                    int run = simulationRun;
-                    sendMockPosition(p, simSpeed).addOnCompleteListener(task -> {
-                        if (run != simulationRun) return;
-                        if (task.isSuccessful()) main.postDelayed(this, SIM_TICK_MS);
+                        if (phoneSimulation) finishPhoneSimulation();
                         else stopSelf();
-                    });
+                    } else main.postDelayed(this, SIM_TICK_MS);
                 }
             };
             if (!phoneSimulation) {
@@ -361,10 +554,19 @@ public class GuardianService extends Service {
                 return;
             }
             int run = simulationRun;
+            phoneMock = new PhoneMockLocation(this);
+            phoneMock.start();
+            mockFixCount = fusedFixCount = 0;
+            fusedFixPending = false;
+            lastMockFix = null;
             mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(true));
             mockModeChange.continueWithTask(task -> {
                 if (!task.isSuccessful() || run != simulationRun) return task;
-                return sendMockPosition(simRoute.get(0), 0);
+                float initialBearing = GuardianEngine.routeBearing(simRoute, simCum, simDist, clock.reverse);
+                Location fix = makeMockFix(positionAt(simDist), 0, initialBearing);
+                phoneMock.send(fix);
+                mockFixCount++;
+                return fused.setMockLocation(fix);
             }).addOnCompleteListener(task -> {
                 if (run != simulationRun) return;
                 if (!task.isSuccessful()) {
@@ -372,6 +574,12 @@ public class GuardianService extends Service {
                     stopSelf();
                     return;
                 }
+                fusedFixCount++;
+                clock.anchor = android.os.SystemClock.elapsedRealtime() - elapsed;
+                getSharedPreferences("guardian", MODE_PRIVATE).edit().putString("mockRoute", json).apply();
+                saveClock();
+                observeMockFixes();
+                keepSimulationAwake();
                 NotificationManagerCompat.from(this).notify(ID_STATUS,
                         statusNotification("Google 地圖模擬導航中", "通知列可停止模擬定位"));
                 if (started != null) started.send(1, null);
@@ -379,20 +587,159 @@ public class GuardianService extends Service {
             });
         } catch (Exception e) {
             Log.w(TAG, "模擬路線格式錯誤", e);
-            if (started != null) started.send(0, null);
+            if (started != null) started.send(e instanceof SecurityException ? 2 : 0, null);
             stopSelf();
         }
     }
 
-    private com.google.android.gms.tasks.Task<Void> sendMockPosition(double[] point, double speed) {
+    private Location makeMockFix(double[] point, double speed, float bearing) {
         Location location = new Location("fused");
         location.setLatitude(point[0]);
         location.setLongitude(point[1]);
         location.setAccuracy(5f);
-        location.setSpeed((float) speed);
+        // 步行模擬速度較慢時，Google 地圖常改用手機羅盤導致箭頭亂飄；提供足夠 GPS 速度與精確方位角讓箭頭穩定對齊路線。
+        location.setSpeed(speed <= 0 ? 0f : (float) Math.max(speed, 2.5));
+        location.setBearing((bearing % 360f + 360f) % 360f);
+        if (Build.VERSION.SDK_INT >= 26) {
+            location.setBearingAccuracyDegrees(5f);
+            location.setSpeedAccuracyMetersPerSecond(0.5f);
+        }
         location.setTime(System.currentTimeMillis());
         location.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos());
-        return fused.setMockLocation(location);
+        lastMockFix = location;
+        return location;
+    }
+
+    // Google Play 服務慢時，仍繼續更新 Android GPS，避免整個模擬停在原地。
+    private void sendFusedInBackground(Location fix) {
+        if (fusedFixPending) return;
+        int run = simulationRun;
+        int sequence = ++fusedFixSequence;
+        fusedFixPending = true;
+        Runnable timeout = () -> {
+            if (run == simulationRun && sequence == fusedFixSequence) fusedFixPending = false;
+        };
+        main.postDelayed(timeout, 2000);
+        fused.setMockLocation(fix).addOnCompleteListener(task -> {
+            main.removeCallbacks(timeout);
+            if (run != simulationRun) return;
+            if (sequence == fusedFixSequence) fusedFixPending = false;
+            if (task.isSuccessful()) fusedFixCount++;
+        });
+    }
+
+    private SimulationSpeedBubble rateBubble;
+    private boolean mapsSimulation;
+
+    private double simulationBase() {
+        String mode = engine.getUserMode();
+        if ("bike".equals(mode)) return 4.5;
+        if ("car".equals(mode) || "moto".equals(mode)) return 11;
+        return 1.25;
+    }
+
+    int getSimulationRate() {
+        int rate = (int) Math.round(simSpeed / simulationBase());
+        return rate <= 2 ? 1 : rate <= 7 ? 4 : rate <= 20 ? 10 : 30;
+    }
+
+    boolean isSimulationPaused() {
+        return clock != null && clock.paused;
+    }
+
+    boolean isSimulationReversed() {
+        return clock != null && clock.reverse;
+    }
+
+    void setSimulationRate(int rate) {
+        controlSimulation(simulationBase() * rate, false, isSimulationReversed());
+    }
+
+    void toggleSimulationPause() {
+        controlSimulation(simSpeed, !isSimulationPaused(), isSimulationReversed());
+    }
+
+    void toggleSimulationReverse() {
+        boolean nextReverse = !isSimulationReversed();
+        // 切換倒退或切回前進時都清除提醒冷卻，倒退回危險路口前再前進必定重新觸發預警與語音。
+        engine.resetAlerts();
+        engine.resetDirection();
+        controlSimulation(simSpeed, false, nextReverse);
+    }
+
+    void setSpeedOverlay(boolean enabled) {
+        mapsSimulation = enabled && phoneSimulation;
+        if (mapsSimulation && !appVisible) {
+            if (rateBubble == null) rateBubble = new SimulationSpeedBubble(this);
+            rateBubble.show(getSimulationRate());
+        } else if (rateBubble != null) rateBubble.hide();
+    }
+
+    boolean controlSimulation(double speed, boolean paused) {
+        return controlSimulation(speed, paused, isSimulationReversed());
+    }
+
+    boolean controlSimulation(double speed, boolean paused, boolean reverse) {
+        if (!phoneSimulation || simTick == null || clock == null || !(speed > 0 && speed <= 500)) return false;
+        boolean directionChanged = clock.reverse != reverse;
+        clock.change(android.os.SystemClock.elapsedRealtime(), speed, paused, reverse);
+        simSpeed = speed;
+        simDist = Math.max(0, Math.min(simCum[simCum.length - 1], clock.metres));
+        clock.metres = simDist;
+        if (directionChanged) {
+            engine.resetAlerts();
+            engine.resetDirection();
+        }
+        saveClock();
+        if (rateBubble != null) rateBubble.refresh();
+        publish();
+        return true;
+    }
+
+    private void saveClock() {
+        getSharedPreferences("guardian", MODE_PRIVATE).edit()
+                .putFloat("mockSpeed", (float) clock.speed).putLong("mockStarted", clock.anchor)
+                .putFloat("mockBase", (float) clock.metres).putBoolean("mockPaused", clock.paused)
+                .putBoolean("mockReversed", clock.reverse).apply();
+    }
+
+    // 注入成功不等於其他定位用戶端有收到。另開訂閱，核對回傳的時間及位置。
+    @SuppressLint("MissingPermission")
+    private void observeMockFixes() {
+        confirmedFixes = 0;
+        lastConfirmation = 0;
+        mockObserver = new LocationCallback() {
+            @Override public void onLocationResult(@NonNull LocationResult result) {
+                Location fix = result.getLastLocation();
+                if (mockObserver != this || fix == null || !LocationCompat.isMock(fix) || lastMockFix == null) return;
+                long time = fix.getElapsedRealtimeNanos();
+                if (time <= lastConfirmation || Math.abs(time - lastMockFix.getElapsedRealtimeNanos()) > 2000000000L
+                        || fix.distanceTo(lastMockFix) > 10 + simSpeed * 2) return;
+                lastConfirmation = time;
+                confirmedFixes++;
+            }
+        };
+        LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500)
+                .setMaxUpdateAgeMillis(0).setWaitForAccurateLocation(false).build();
+        try {
+            fused.requestLocationUpdates(request, mockObserver, Looper.getMainLooper());
+        } catch (SecurityException error) {
+            Log.w(TAG, "無法驗證模擬定位", error);
+        }
+    }
+
+    private void keepSimulationAwake() {
+        android.os.PowerManager manager = getSystemService(android.os.PowerManager.class);
+        if (manager == null) return;
+        simulationWakeLock = manager.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "YouLuAn:MockNavigation");
+        simulationWakeLock.setReferenceCounted(false);
+        simulationWakeLock.acquire(20 * 60 * 1000L);
+    }
+
+    private void clearPhoneCheckpoint() {
+        getSharedPreferences("guardian", MODE_PRIVATE).edit()
+                .remove("mockBase").remove("mockPaused").remove("mockRoute").remove("mockStarted").remove("mockSpeed").apply();
     }
 
     private double[] positionAt(double d) {
@@ -404,8 +751,84 @@ public class GuardianService extends Service {
         return new double[]{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t};
     }
 
+    static JSONObject idleStatus() {
+        if (lastPhoneRestore != null && System.currentTimeMillis() - lastPhoneRestoreAt < 20000)
+            return lastPhoneRestore;
+        return new JSONObject(java.util.Collections.singletonMap("running", false));
+    }
+
+    boolean stopPhoneSimulationIfActive() {
+        if (!phoneSimulation && !restoringPhoneLocation) return false;
+        if (!restoringPhoneLocation) finishPhoneSimulation();
+        return true;
+    }
+
+    @SuppressLint("MissingPermission") // 開啟手機模擬時已請求定位權限，撤回權限會走失敗分支。
+    private void finishPhoneSimulation() {
+        clearPhoneCheckpoint();
+        stopSimulation();
+        restoringPhoneLocation = true;
+        int run = simulationRun;
+        notifyPhoneRestore("waiting", null);
+        NotificationManagerCompat.from(this).notify(ID_STATUS,
+                statusNotification("正在恢復真實定位", "等待手機取得新的 GPS 座標"));
+        mockModeChange.continueWithTask(task -> {
+            if (!task.isSuccessful() || instance != this || run != simulationRun)
+                return com.google.android.gms.tasks.Tasks.forResult(null);
+            CurrentLocationRequest request = new CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                    .setMaxUpdateAgeMillis(0).setDurationMillis(12000).build();
+            return fused.getCurrentLocation(request, null);
+        }).addOnCompleteListener(task -> {
+            if (instance != this || run != simulationRun) return;
+            Location fix = task.isSuccessful() ? task.getResult() : null;
+            if (fix != null && LocationCompat.isMock(fix)) fix = null;
+            if (!restoringPhoneLocation) return;
+            restoringPhoneLocation = false;
+            notifyPhoneRestore(fix == null ? "unavailable" : "ready", fix);
+            stopSelf();
+        });
+        main.postDelayed(() -> {
+            if (instance != this || run != simulationRun || !restoringPhoneLocation) return;
+            restoringPhoneLocation = false;
+            notifyPhoneRestore("unavailable", null);
+            stopSelf();
+        }, 17000);
+    }
+
+    private void notifyPhoneRestore(String state, Location fix) {
+        try {
+            JSONObject status = new JSONObject().put("running", false).put("phoneRestore", state);
+            if (fix != null) status.put("lat", fix.getLatitude()).put("lon", fix.getLongitude())
+                    .put("fixTime", fix.getTime());
+            lastPhoneRestore = status;
+            lastPhoneRestoreAt = System.currentTimeMillis();
+            StatusListener l = listener;
+            if (l != null) l.onStatus(status);
+        } catch (Exception error) {
+            Log.w(TAG, "無法回報定位恢復狀態", error);
+        }
+    }
+
     private void stopSimulation() {
+        setSpeedOverlay(false);
+        if (rateBubble != null) {
+            rateBubble.hide();
+            rateBubble = null;
+        }
         simulationRun++;
+        if (mockObserver != null) {
+            fused.removeLocationUpdates(mockObserver);
+            mockObserver = null;
+        }
+        if (simulationWakeLock != null) {
+            if (simulationWakeLock.isHeld()) simulationWakeLock.release();
+            simulationWakeLock = null;
+        }
+        if (phoneMock != null) {
+            phoneMock.stop();
+            phoneMock = null;
+        }
         if (phoneSimulation) {
             phoneSimulation = false;
             mockModeChange = mockModeChange.continueWithTask(task -> fused.setMockMode(false));
@@ -441,14 +864,57 @@ public class GuardianService extends Service {
         }
     }
 
+    private java.util.Set<Integer> routeIds;
+    void setRouteFilter(String json) {
+        routeIds = null;
+        if (json == null) return;
+        routeIds = new java.util.HashSet<>();
+        try {
+            JSONArray ids = new JSONArray(json);
+            for (int i = 0; i < ids.length(); i++) routeIds.add(ids.getInt(i));
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "路口清單格式錯誤");
+        }
+    }
+
+    private static boolean reliableBearing(Location l) {
+        return l.hasBearing() && (Build.VERSION.SDK_INT < 26 || !l.hasBearingAccuracy()
+                || l.getBearingAccuracyDegrees() <= 30);
+    }
+
+    private boolean consistentMotion(Location l) {
+        Location prev = precedingFix;
+        if (prev == null || !prev.hasSpeed() || !l.hasSpeed() || !reliableBearing(l)
+                || !reliableBearing(prev) || prev.getAccuracy() > 15) return false;
+        if (Build.VERSION.SDK_INT >= 26 && l.hasSpeedAccuracy()
+                && l.getSpeedAccuracyMetersPerSecond() > Math.min(2.5, l.getSpeed() * .5)) return false;
+        double seconds = (l.getElapsedRealtimeNanos() - prev.getElapsedRealtimeNanos()) / 1e9;
+        return GuardianEngine.steadyMotion(seconds, prev.getSpeed(), l.getSpeed(),
+                prev.getBearing(), l.getBearing(), prev.distanceTo(l));
+    }
+
+    private final Runnable approachCheck = () -> checkGps(true);
+
     private void checkGps() {
+        checkGps(false);
+    }
+
+    private void checkGps(boolean timer) {
+        main.removeCallbacks(approachCheck);
         Location l = previousFix;
-        if (l == null || instance != this || simRoute != null ||
-                android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 5_000_000_000L) return;
-        GuardianEngine.Alert a = engine.onGps(lastLat, lastLon,
-                l.hasSpeed() ? l.getSpeed() : -1, System.currentTimeMillis(), l.getAccuracy(),
-                l.hasBearing() ? l.getBearing() : Double.NaN, h -> levelPasses(this, h.level));
+        if (l == null || callback == null || instance != this || simRoute != null) return;
+        double age = (android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1e9;
+        double interval = precedingFix == null ? 0 :
+                (l.getElapsedRealtimeNanos() - precedingFix.getElapsedRealtimeNanos()) / 1e9;
+        double speed = l.hasSpeed() ? l.getSpeed() : -1;
+        // 藍點仍有防飄移門檻。行進時預警直接讀取這一筆 GPS，不等畫面追上來。
+        Location fix = speed >= .8 || displayedFix == null ? l : displayedFix;
+        GuardianEngine.Alert a = engine.onLiveGps(fix.getLatitude(), fix.getLongitude(), speed,
+                System.currentTimeMillis(), l.getAccuracy(), reliableBearing(l) ? l.getBearing() : Double.NaN,
+                age, interval, consistentMotion(l), timer,
+                h -> (routeIds == null || routeIds.contains(h.id)) && levelPasses(this, h.level));
         if (a != null) alert(a);
+        else if (!timer && engine.nextCheckMs() > 0) main.postDelayed(approachCheck, engine.nextCheckMs());
     }
 
     private void maybeReload(double lat, double lon) {
@@ -461,7 +927,8 @@ public class GuardianService extends Service {
         io.execute(() -> {
             try {
                 // 守護需要完整的附近候選，不能只取全區事故數前 200 名，否則眼前的路口也可能漏掉。
-                URL url = new URL(server + "/api/hotspots/near?lat=" + lat + "&lon=" + lon + "&radius=" + RADIUS_M + "&complete=true");
+                URL url = new URL(server + "/api/hotspots/near?lat=" + lat + "&lon=" + lon + "&radius=" + RADIUS_M
+                        + "&complete=true&min_accidents=" + MIN_GUARDIAN_ACCIDENTS);
                 HttpURLConnection c = (HttpURLConnection) url.openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(15000);
@@ -471,17 +938,23 @@ public class GuardianService extends Service {
                     while ((line = r.readLine()) != null) sb.append(line);
                 }
                 JSONArray arr = new JSONObject(sb.toString()).getJSONArray("hotspots");
-                List<GuardianEngine.Hotspot> nearby = parse(arr);
+                List<GuardianEngine.Hotspot> nearby = guardianOnly(parse(arr));
                 main.post(() -> {
                     if (instance != this || fixedHotspots) return;
+                    loadFailed = false;
                     engine.setHotspots(nearby);
                     loadLat = lat;
                     loadLon = lon;
                     getSharedPreferences("guardian", MODE_PRIVATE).edit().putString("cache", arr.toString()).apply();
                     checkGps();
+                    if (!Double.isNaN(lastLat) && !Double.isNaN(lastLon)) {
+                        double spd = previousFix != null && previousFix.hasSpeed() ? previousFix.getSpeed() : -1;
+                        updateStatus(lastLat, lastLon, spd);
+                    }
                 });
             } catch (Exception e) {
                 Log.w(TAG, "下載危險路口失敗，使用快取", e);
+                main.post(() -> { if (instance == this) { loadFailed = true; publish(); } });
             } finally {
                 main.post(() -> loading = false);
             }
@@ -493,8 +966,15 @@ public class GuardianService extends Service {
         server = sp.getString("server", "");
         try {
             String c = sp.getString("cache", null);
-            if (c != null) engine.setHotspots(parse(new JSONArray(c)));
+            if (c != null) engine.setHotspots(guardianOnly(parse(new JSONArray(c))));
         } catch (Exception ignored) { }
+    }
+
+    /** 背景守候只提醒地圖上也會出現的路口（至少 3 件事故），舊版後端沒有過濾參數時在這裡補過濾。 */
+    private static List<GuardianEngine.Hotspot> guardianOnly(List<GuardianEngine.Hotspot> list) {
+        List<GuardianEngine.Hotspot> kept = new ArrayList<>();
+        for (GuardianEngine.Hotspot h : list) if (h.accidents >= MIN_GUARDIAN_ACCIDENTS) kept.add(h);
+        return kept;
     }
 
     private static List<GuardianEngine.Hotspot> parse(JSONArray arr) throws Exception {
@@ -512,14 +992,56 @@ public class GuardianService extends Service {
     private void alert(GuardianEngine.Alert a) {
         GuardianEngine.Hotspot h = a.hotspot;
         if (!levelPasses(this, h.level)) return; // 設定只提醒較高風險
-        int meters = (int) Math.round(a.distance / 10.0) * 10;
-        String tip = "car".equals(a.mode) ? "請減速，注意轉彎車與機車" : "bike".equals(a.mode) ? "請減速，注意左右來車與開車門" : "過馬路前左右看，別低頭看手機";
+        if (a.passed) {
+            // 設定「通過路口播報『通過』」關閉時保持安靜；密集路口由引擎等整區通過才送出。
+            if (alertPrefs(this).getBoolean("passVoice", true)) speak("通過");
+            return;
+        }
+        int meters = roundMeters(a.distance);
+        String tip = tipFor(a.mode, engine.getUserMode());
         lastAlertText = h.name + "（" + meters + " m）";
-        lastAlertId = postHotspotAlert(this, island, lastAlertId, h.id, h.name, h.level, meters, h.accidents, tip);
-        bubble.alert(meters, h.level);
+        lastAlertId = postHotspotAlert(this, lastAlertId, h.id, h.name, h.level, meters, h.accidents, tip);
+        if ("bubble".equals(alertPrefs(this).getString("style", "bubble"))) bubble.alert(meters, h.level);
         // 語音也要短：騎車、開車時只需要知道「多遠、多危險」
-        speak("注意，前方" + meters + "公尺，" + headline(h.level).replace("前方", ""));
+        speak(voiceText(a.distance));
         publish();
+    }
+
+    /** 距離統一取最近 5 公尺（背景守護、App 內模擬、網頁共用規則）。 */
+    static int roundMeters(double distance) {
+        return Math.max(5, (int) Math.round(distance / 5.0) * 5);
+    }
+
+    /** 精簡語音：「前方 N 公尺危險」，5 公尺內改說「前方危險」（確保進路口前播完）。 */
+    static String voiceText(double distance) {
+        return distance < 5 ? "前方危險" : "前方" + roundMeters(distance) + "公尺危險";
+    }
+
+    /** 讀取使用者設定的語音播報音量（0.2f～1.0f，預設 1.0f）。 */
+    static float voiceVolume(Context ctx) {
+        int pct = alertPrefs(ctx).getInt("voiceVolume", 100);
+        return Math.max(20, Math.min(100, pct)) / 100f;
+    }
+
+    /** 自動判斷成騎車／開車時可能其實是公車乘客，不叫人「減速」，改用中性提醒。 */
+    static String tipFor(String mode, String userMode) {
+        boolean auto = userMode == null || "auto".equals(userMode);
+        if ("transit".equals(mode) || (auto && ("car".equals(mode) || "bike".equals(mode))))
+            return "前方危險路口，請留意周遭車況";
+        if ("car".equals(mode)) return "請減速，注意轉彎車與機車";
+        if ("bike".equals(mode)) return "請減速，注意左右來車與開車門";
+        return "過馬路前左右看，別低頭看手機";
+    }
+
+    /** 鎖屏或螢幕關閉時看不到小球，必須改發系統通知。 */
+    static boolean screenHidden(Context ctx) {
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return (km != null && km.isKeyguardLocked()) || (pm != null && !pm.isInteractive());
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** 「前方高風險路口」「前方中風險路口」「前方注意路口」 */
@@ -531,30 +1053,42 @@ public class GuardianService extends Service {
      * 危險路口提醒的文字（背景守護、App 內模擬行走、測試提醒共用）。
      * 畫面上只放「風險等級＋距離」，路名與事故數只在通知欄展開時看得到（使用者回饋：導航中只能瞄一眼）。
      */
-    static int postHotspotAlert(Context ctx, IslandOverlay island, int prevId, int hotspotId, String name, String level,
+    static int postHotspotAlert(Context ctx, int prevId, int hotspotId, String name, String level,
                                 int meters, int accidents, String tip) {
         String head = headline(level);
         String dist = meters + " 公尺";
         String detail = name + "・歷史事故 " + accidents + " 件\n" + tip;
-        return postAlert(ctx, island, prevId, hotspotId, head + "・" + dist, name, detail, level, head, dist);
-    }
-
-    /**
-     * 跳出危險路口提醒（背景守護與 App 內模擬行走共用）：系統通知＋靈動島＋震動。
-     * 有靈動島時由它負責畫面提醒，系統通知改為靜音紀錄（避免兩個提醒互相遮擋）；震動由 App 自己發出。
-     * 回傳這次使用的通知編號（下次提醒時先取消它）。
-     */
-    static int postAlert(Context ctx, IslandOverlay island, int prevId, int hotspotId, String title, String text,
-                         String bigText, String level, String islandTitle, String islandSub) {
-        // 設定頁「危險通知」：提醒方式（靈動島／兩者／只用橫幅）、聲音、震動
         SharedPreferences ap = alertPrefs(ctx);
-        String style = ap.getString("style", "bubble"); // bubble：小球旁邊（預設）、island：螢幕上方、both、banner
+        String style = ap.getString("style", "bubble");
+        if ("none".equals(style)) return 0;
         boolean vib = ap.getBoolean("vibrate", true), snd = ap.getBoolean("sound", true);
-        boolean useIsland = IslandOverlay.allowed(ctx) && !"banner".equals(style);
-        boolean banner = !useIsland || "both".equals(style);
-        if (useIsland && !banner && vib) vibrate(ctx); // 只用靈動島時由 App 自己震動；有橫幅時由頻道震動
-        if (useIsland && !banner && snd) playSound(ctx); // 只用靈動島時通知是靜音紀錄，提示音由 App 自己播（Codex 審查）
-        String channel = !banner ? CH_HISTORY : snd && vib ? CH_ALERT : vib ? CH_ALERT_V : snd ? CH_ALERT_S : CH_ALERT_Q;
+        if ("bubble".equals(style) && !screenHidden(ctx)) {
+            int color = "high".equals(level) ? 0xFFFF3B30 : "medium".equals(level) ? 0xFFFF9500 : 0xFFF5B800;
+            boolean shown = showBubbleTip(head, dist, color, 4500);
+            if (!shown && appVisible) {
+                // 前景使用 App 內的小球，無需懸浮權限。
+                StatusListener target = listener;
+                GuardianService active = instance;
+                if (target != null) {
+                    JSONObject state = active == null ? idleStatus() : active.status();
+                    try {
+                        JSONObject event = new JSONObject(state.toString());
+                        event.put("bubbleMeters", meters).put("bubbleName", name);
+                        target.onStatus(event);
+                        shown = true;
+                    } catch (Exception error) { Log.w(TAG, "小球顯示失敗", error); }
+                }
+            }
+            if (shown) {
+                if (vib) vibrate(ctx);
+                if (snd) playSound(ctx);
+                return 0;
+            }
+            // 小球實際看不到（沒有懸浮權限且 App 在背景）：改發系統通知，不能只有聲音。
+        }
+        // 鎖屏、螢幕關閉或小球看不到時，即使設定為「小球」也發系統通知。
+        String channel = snd && vib ? CH_ALERT : vib ? CH_ALERT_V : snd ? CH_ALERT_S : CH_ALERT_Q;
+        String title = head + "・" + dist, text = name, bigText = detail;
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, channel)
                 .setSmallIcon(R.drawable.ic_stat_guardian)
                 .setContentTitle(title)
@@ -565,7 +1099,6 @@ public class GuardianService extends Service {
                 .setColor(0xFFFF3B30)
                 .setVibrate(vib ? new long[]{0, 350, 150, 350} : null)
                 .setOnlyAlertOnce(true)
-                .setSilent(!banner || (!snd && !vib))
                 .setAutoCancel(true)
                 .setTimeoutAfter(20000)
                 // 指定獨立群組：避免被系統和常駐通知自動合併（合併後會降成低重要性、不會彈出橫幅）
@@ -579,13 +1112,6 @@ public class GuardianService extends Service {
             nm.notify(id, b.build());
         } catch (SecurityException e) {
             Log.w(TAG, "沒有通知權限", e);
-        }
-        // 靈動島懸浮提醒（有「顯示在其他應用程式上層」權限時）
-        int color = "high".equals(level) ? 0xFFFF3B30 : "medium".equals(level) ? 0xFFFF9500 : 0xFFF5B800;
-        if (useIsland) {
-            // 「小球旁邊」：有護航小球（守護中、離開 App）時從小球旁邊彈出；沒有小球時改用螢幕上方的靈動島
-            boolean tipped = "bubble".equals(style) && showBubbleTip(islandTitle, islandSub, color, 4500);
-            if (!tipped) island.show(islandTitle, islandSub, color, 4500); // 短暫出現，少擋導航提示
         }
         return id;
     }
@@ -606,13 +1132,24 @@ public class GuardianService extends Service {
 
     /** 設定的「提醒等級」：低於它的路口不提醒。 */
     static boolean levelPasses(Context ctx, String level) {
+        if ("none".equals(alertPrefs(ctx).getString("style", "bubble"))) return false;
         int min = LEVELS.indexOf(alertPrefs(ctx).getString("level", "low"));
         return Math.max(0, LEVELS.indexOf(level)) >= Math.max(0, min);
     }
 
-    /** 提醒距離倍數＝長輩模式（1.3）× 設定的「提醒時機」。設定變更時由外掛呼叫。 */
     void applyAlertPrefs() {
-        engine.setRadiusScale((elder ? 1.3 : 1.0) * alertPrefs(this).getFloat("distance", 1f));
+        SharedPreferences prefs = alertPrefs(this);
+        engine.setStages(prefs.getInt("stages", 1));
+        engine.setAlertMeters(Math.round(prefs.getInt("distanceMeters", 60) / 10f) * 10);
+        main.post(() -> {
+            if (instance != this || bubble == null) return;
+            if ("bubble".equals(prefs.getString("style", "bubble"))) bubble.show();
+            else bubble.remove();
+            if ("none".equals(prefs.getString("style", "bubble"))) {
+                if (lastAlertId != 0) NotificationManagerCompat.from(this).cancel(lastAlertId);
+                if (tts != null) tts.stop();
+            }
+        });
     }
 
     /** 播放系統通知音（導航提示用途，會暫時壓低音樂）；手機靜音／勿擾時由系統決定是否發聲。 */
@@ -646,20 +1183,73 @@ public class GuardianService extends Service {
         } catch (RuntimeException ignored) { /* 震動失敗不影響其他提醒 */ }
     }
 
+    void speakNow(String s, Float overrideVolume) {
+        if (s == null || s.trim().isEmpty()) return;
+        speakInternal(s, overrideVolume, true);
+    }
+
     private void speak(String s) {
-        if (!alertPrefs(this).getBoolean("voice", true)) return; // 設定關閉語音播報
+        speakInternal(s, null, false);
+    }
+
+    private void speakInternal(String s, Float overrideVolume, boolean forcePreview) {
+        if (!forcePreview && !alertPrefs(this).getBoolean("voice", true)) return; // 設定關閉語音播報
         if (!speechInitialized) {
             pendingSpeech = s;
             speechAt = System.currentTimeMillis();
             return;
         }
         if (tts != null && ttsReady) {
-            tts.setSpeechRate(elder ? 0.85f : 1.0f); // TTS 初始化完成後才會生效，所以每次播報前設定
+            tts.setSpeechRate(SPEECH_RATE); // 俐落語速，配合 QUEUE_FLUSH 立即打斷舊播報
+            float vol = overrideVolume != null
+                    ? Math.max(0.2f, Math.min(1.0f, overrideVolume))
+                    : voiceVolume(this);
             Bundle p = new Bundle();
-            if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, "guardian-" + System.currentTimeMillis())
-                    == TextToSpeech.SUCCESS) return;
+            p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol);
+            String id = "guardian-" + System.currentTimeMillis();
+            speakingId = id;
+            requestSpeechFocus();
+            if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, id) == TextToSpeech.SUCCESS) return;
+            releaseSpeechFocus(id);
         }
         android.widget.Toast.makeText(this, "無法播報，請檢查中文語音引擎", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    /** 播報前取得短暫音訊焦點，讓音樂等其他聲音暫時降低音量。 */
+    private void requestSpeechFocus() {
+        try {
+            if (audio == null) audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audio == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focusRequest == null) focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .build();
+                audio.requestAudioFocus(focusRequest);
+            } else {
+                audio.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            }
+        } catch (RuntimeException ignored) { /* 取不到焦點仍照常播報 */ }
+    }
+
+    /** 只有最後一句播完才歸還焦點（QUEUE_FLUSH 中斷的舊句子不歸還）。 */
+    private void releaseSpeechFocus(String id) {
+        if (id == null || !id.equals(speakingId)) return;
+        speakingId = null;
+        abandonSpeechFocus();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonSpeechFocus() {
+        try {
+            if (audio == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (focusRequest != null) audio.abandonAudioFocusRequest(focusRequest);
+            } else {
+                audio.abandonAudioFocus(null);
+            }
+        } catch (RuntimeException ignored) { }
     }
 
     // ---------------------------------------------------------------- 狀態列與狀態回報
@@ -674,6 +1264,11 @@ public class GuardianService extends Service {
                 "最近：" + ((GuardianEngine.Hotspot) nb[0]).name + "（" + Math.round((double) nb[1]) + " 公尺）";
         try {
             String head = phoneSimulation ? "Google 地圖模擬導航中" : "walk".equals(source) ? "模擬" + modeText + "中（背景執行）" : "守護中・" + modeText + (simRoute != null ? "（展示模擬）" : "");
+            if (phoneSimulation) {
+                head = clock.paused ? "模擬已暫停" : "模擬導航中";
+                body = Math.round(simDist) + " m・系統 " + mockFixCount + "・送出 " + fusedFixCount
+                        + "・回讀 " + confirmedFixes;
+            }
             NotificationManagerCompat.from(this).notify(ID_STATUS, statusNotification(head, body));
         } catch (SecurityException ignored) { }
         publish();
@@ -705,11 +1300,18 @@ public class GuardianService extends Service {
     }
 
     JSONObject status() {
+        if (restoringPhoneLocation) return idleStatus();
         JSONObject o = new JSONObject();
         try {
             o.put("running", true).put("mode", engine.getUserMode()).put("simulating", simRoute != null)
-                    .put("hotspots", engine.size()).put("lastAlert", lastAlertText).put("source", source);
-            if (simRoute != null) o.put("simDist", simDist); // App 回到前景時，模擬行走從這裡接續
+                    .put("hotspots", engine.size()).put("lastAlert", lastAlertText).put("source", source)
+                    .put("loadError", loadFailed && !fixedHotspots);
+            if (phoneSimulation && clock != null) o.put("mockPaused", clock.paused).put("mockReversed", clock.reverse).put("simSpeed", simSpeed)
+                    .put("confirmedFixes", confirmedFixes).put("fusedFixes", fusedFixCount);
+            if (simRoute != null && !simRoute.isEmpty()) {
+                double[] end = simRoute.get(simRoute.size() - 1);
+                o.put("simDist", simDist).put("endLat", end[0]).put("endLon", end[1]);
+            }
             if (!Double.isNaN(lastLat)) {
                 o.put("lat", lastLat).put("lon", lastLon);
                 if (simRoute == null && previousFix != null) {
@@ -736,8 +1338,6 @@ public class GuardianService extends Service {
         a.setDescription("接近危險路口時跳出提醒");
         a.enableVibration(true);
         a.setVibrationPattern(new long[]{0, 350, 150, 350});
-        NotificationChannel hist = new NotificationChannel(CH_HISTORY, "提醒紀錄（靈動島開啟時）", NotificationManager.IMPORTANCE_LOW);
-        hist.setDescription("已用靈動島提醒時，通知欄只留下靜音紀錄");
         NotificationChannel v = new NotificationChannel(CH_ALERT_V, "危險路口提醒（只震動）", NotificationManager.IMPORTANCE_HIGH);
         v.setSound(null, null);
         v.enableVibration(true);
@@ -749,7 +1349,6 @@ public class GuardianService extends Service {
         q.enableVibration(false);
         nm.createNotificationChannel(s);
         nm.createNotificationChannel(a);
-        nm.createNotificationChannel(hist);
         nm.createNotificationChannel(v);
         nm.createNotificationChannel(snd);
         nm.createNotificationChannel(q);
