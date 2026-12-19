@@ -185,7 +185,7 @@ export function createRide({ getRoute, request, apply, display, notify, progress
 
 // 累積幾步再估算方向，避免把站立時的 GPS 抖動當成轉彎。
 export function createApproach() {
-  let anchor, direction, lastTime
+  let anchor, direction, lastTime, previous
   return ({ latitude, longitude, speed, heading, accuracy }, time) => {
     const scale = 111320 * Math.cos(latitude * Math.PI / 180)
     const offset = (lat, lon) => [(lon - longitude) * scale, (lat - latitude) * 111320]
@@ -193,6 +193,14 @@ export function createApproach() {
       anchor = { latitude, longitude, time }
       direction = null
     }
+    const interval = (time - lastTime) / 1000
+    const stable = previous && interval > 0 && interval <= 2 && speed >= 1 && speed <= 45 &&
+      accuracy <= 15 && previous.accuracy <= 15 && previous.speed >= 1 &&
+      Math.abs(previous.speed - speed) <= Math.max(1, speed * .35) &&
+      Number.isFinite(heading) && Number.isFinite(previous.heading) && heading >= 0 && previous.heading >= 0 &&
+      Math.cos((heading - previous.heading) * Math.PI / 180) >= Math.cos(25 * Math.PI / 180) &&
+      Math.hypot(...offset(previous.latitude, previous.longitude)) <= speed * interval + 10
+    previous = { latitude, longitude, speed, heading, accuracy }
     lastTime = time
     const [x, y] = offset(anchor.latitude, anchor.longitude)
     const distance = Math.hypot(x, y)
@@ -202,11 +210,27 @@ export function createApproach() {
         speed: seconds >= 1 ? distance / seconds : 0 }
       anchor = { latitude, longitude, time }
     }
-    if (Number.isFinite(heading) && heading >= 0 && speed >= 2) {
+    if (Number.isFinite(heading) && heading >= 0 && speed >= 1) {
       const radians = heading * Math.PI / 180
       direction = { x: Math.sin(radians), y: Math.cos(radians), speed }
     }
     return {
+      // 只推估預警時機，地圖及通過判斷仍使用實測點。
+      warning(road, threshold, now) {
+        const age = (now - time) / 1000
+        if (age < 0 || age > 1.5 || accuracy > 35) return null
+        const [east, north] = offset(road.lat, road.lon)
+        if (!direction) return { distance: Math.hypot(east, north) }
+        const lag = stable ? Math.min(25, speed * age) : 0
+        const ahead = east * direction.x + north * direction.y - lag
+        if (ahead <= 0) return null
+        const lateral = Math.abs(east * direction.y - north * direction.x)
+        if (!stable || lateral > 10) return { distance: Math.hypot(ahead, lateral) }
+        const seconds = (ahead - threshold) / speed
+        const canSchedule = seconds > 0 && seconds <= Math.min(1, interval + .15, 1.5 - age)
+          && lag + ahead - threshold <= 25
+        return { distance: ahead, wait: canSchedule ? Math.ceil(seconds * 1000) : 0 }
+      },
       accepts(road) {
         if (accuracy > 35) return false
         const [east, north] = offset(road.lat, road.lon)

@@ -325,6 +325,48 @@ public class GuardianEngine {
     public synchronized Alert onGps(double lat, double lon, double speed, long now,
                                      double accuracy, double bearing,
                                      java.util.function.Predicate<Hotspot> allowed) {
+        return processGps(lat, lon, speed, now, accuracy, bearing, allowed, null);
+    }
+
+    // 只供真實通勤使用。不要讓模擬、地圖藍點或「通過」判斷採用推估位置。
+    static boolean steadyMotion(double interval, double previousSpeed, double speed,
+            double oldBearing, double bearing, double displacement) {
+        return interval > 0 && interval <= 2 && previousSpeed >= 1 && speed >= 1
+                && Math.abs(previousSpeed - speed) <= Math.max(1, speed * .35)
+                && Math.abs(Math.IEEEremainder(bearing - oldBearing, 360)) <= 25
+                && displacement <= speed * interval + 10;
+    }
+
+    static final class LiveFix {
+        final double lagMeters, horizon;
+        final boolean timer;
+        LiveFix(double speed, double accuracy, double age, double interval, boolean stable, boolean timer) {
+            this.timer = timer;
+            boolean reliable = stable && speed >= 1 && speed <= 45 && accuracy <= 15
+                    && age >= 0 && age <= 1.5 && interval > 0 && interval <= 2;
+            lagMeters = reliable ? Math.min(25, speed * age) : 0;
+            // 只在下一筆座標可能來不及時安排一次檢查，不持續推算位置。
+            horizon = reliable ? Math.min(Math.min(1, interval + .15), 1.5 - age) : 0;
+        }
+    }
+
+    private long nextCheckMs;
+
+    public synchronized long nextCheckMs() {
+        return nextCheckMs;
+    }
+
+    public synchronized Alert onLiveGps(double lat, double lon, double speed, long now,
+            double accuracy, double bearing, double age, double interval, boolean stable, boolean timer,
+            java.util.function.Predicate<Hotspot> allowed) {
+        nextCheckMs = 0;
+        if (!Double.isFinite(age) || age < 0 || age > 1.5 || !Double.isFinite(accuracy) || accuracy < 0) return null;
+        LiveFix fix = new LiveFix(speed, accuracy, age, interval, stable, timer);
+        return processGps(lat, lon, speed, now, accuracy, bearing, allowed, fix);
+    }
+
+    private Alert processGps(double lat, double lon, double speed, long now, double accuracy,
+            double bearing, java.util.function.Predicate<Hotspot> allowed, LiveFix live) {
         if (accuracy > 35) return null;
         double scale = 111320 * Math.cos(Math.toRadians(lat));
         if (originTime < 0 || now - originTime > 15000) {
@@ -342,7 +384,7 @@ public class GuardianEngine {
             originLon = lon;
             originTime = now;
         }
-        if (Double.isFinite(bearing) && speed >= 2) {
+        if (Double.isFinite(bearing) && speed >= (live == null ? 2 : 1)) {
             dx = Math.sin(Math.toRadians(bearing));
             dy = Math.cos(Math.toRadians(bearing));
         }
@@ -350,6 +392,7 @@ public class GuardianEngine {
         boolean blocked = lastGpsAlert >= 0 && (now - lastGpsAlert < 3000 ||
                 distance(lat, lon, alertLat, alertLon) < Math.max(8, Math.min(20, accuracy * 1.5)));
         if (blocked) {
+            if (live != null && live.timer) return null;
             if (current != null) {
                 Alert passCheck = followUp(lat, lon, accuracy, speed, now, allowed, true);
                 if (passCheck != null && passCheck.passed) return passCheck;
@@ -363,13 +406,14 @@ public class GuardianEngine {
             double ahead = east * dx + north * dy;
             double lateral = Math.abs(east * dy - north * dx);
             return ahead > 0 && lateral <= Math.min(24, 13 + accuracy * 0.5 + ahead * 0.04);
-        });
+        }, live);
         if (alert == null) {
+            if (live != null && live.timer) return null;
             alert = followUp(lat, lon, accuracy, speed, now, allowed, false);
             if (alert == null || alert.passed) return alert;
         } else {
             current = alert.hotspot;
-            minRange = alert.distance;
+            minRange = live == null ? alert.distance : distance(lat, lon, current.lat, current.lon);
             startX = (current.lon - lon) * scale / Math.max(1, minRange);
             startY = (current.lat - lat) * 111320 / Math.max(1, minRange);
             currentRadius = radiusFor(alert.mode);
@@ -387,6 +431,11 @@ public class GuardianEngine {
 
     private Alert check(double lat, double lon, double speed, long now,
                         java.util.function.Predicate<Hotspot> allowed) {
+        return check(lat, lon, speed, now, allowed, null);
+    }
+
+    private Alert check(double lat, double lon, double speed, long now,
+                        java.util.function.Predicate<Hotspot> allowed, LiveFix live) {
         zones.entrySet().removeIf(entry -> {
             Hotspot zone = entry.getKey();
             if (distance(lat, lon, zone.lat, zone.lon) > 100) leftZone.add(zone);
@@ -399,7 +448,26 @@ public class GuardianEngine {
         for (Hotspot hotspot : hotspots) {
             double distanceM = distance(lat, lon, hotspot.lat, hotspot.lon);
             Double previousDistance = lastDistance.put(hotspot.id, distanceM);
-            if (distanceM > radius || !allowed.test(hotspot)) continue;
+            double range = distanceM;
+            long delay = 0;
+            if (live != null && (dx != 0 || dy != 0)) {
+                // 路口中心常在隔壁車道。只對行進方向上窄走廊內的點，按前進距離計算。
+                // 超過補償上限 25m 加上橫向 10m 時，不必計算投影。
+                if (distanceM > radius + 25 + 10) continue;
+                double east = (hotspot.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
+                double north = (hotspot.lat - lat) * 111320;
+                double lateral = Math.abs(east * dy - north * dx);
+                double ahead = east * dx + north * dy - live.lagMeters;
+                if (ahead <= 0) continue;
+                boolean inLane = lateral <= 10 && (live.horizon > 0 || live.lagMeters > 0);
+                range = inLane ? ahead : Math.hypot(ahead, lateral);
+                if (range > radius && inLane && !live.timer) {
+                    double seconds = (ahead - radius) / speed;
+                    if (seconds <= live.horizon && live.lagMeters + ahead - radius <= 25)
+                        delay = (long) Math.ceil(seconds * 1000);
+                }
+            }
+            if ((range > radius && delay == 0) || !allowed.test(hotspot)) continue;
             boolean repeated = false;
             for (Hotspot zone : zones.keySet()) {
                 if (sameJunction(zone, hotspot)) {
@@ -414,11 +482,16 @@ public class GuardianEngine {
                     || distanceM < previousDistance - 0.5;
             Long lastAlertTime = lastAlertAt.get(hotspot.id);
             boolean cooldownFinished = lastAlertTime == null || now - lastAlertTime > COOLDOWN_MS;
+            if (delay > 0) {
+                if (approaching && cooldownFinished && (nextCheckMs == 0 || delay < nextCheckMs))
+                    nextCheckMs = delay;
+                continue;
+            }
             // 距離差不大時優先報高風險。眼前的路口仍優先於較遠的高風險路口。
             boolean nearerThanCurrent = best == null ||
-                    distanceM - riskPriority(hotspot) < best.distance - riskPriority(best.hotspot);
+                    range - riskPriority(hotspot) < best.distance - riskPriority(best.hotspot);
             if (approaching && cooldownFinished && nearerThanCurrent) {
-                best = new Alert(hotspot, distanceM, mode);
+                best = new Alert(hotspot, range, mode);
             }
         }
         if (best != null) {

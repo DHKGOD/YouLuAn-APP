@@ -2,7 +2,7 @@
 import { Capacitor } from '@capacitor/core'
 
 const SERVER_URL_KEY = 'serverUrl'
-export const FIXED_SERVER_URL = 'https://without-found-occurs-apparatus.trycloudflare.com/jNgMHa7u7nnOdk5cu3oDdBaNjL7QuXK7oXANGBCJ6U0'
+export const FIXED_SERVER_URL = import.meta.env?.VITE_SERVER_URL || ''
 
 export const isNative = () => Capacitor.isNativePlatform()
 export function isIOSWebsite() {
@@ -30,8 +30,10 @@ export function defaultServer() {
 }
 
 export function getServer() {
-  if (isNative() || websiteApiPath()) return defaultServer()
-  return defaultServer()
+  const base = defaultServer()
+  if (base) return base
+  try { return localStorage.getItem(SERVER_URL_KEY) || '' }
+  catch { return '' }
 }
 
 export function setServer(url) {

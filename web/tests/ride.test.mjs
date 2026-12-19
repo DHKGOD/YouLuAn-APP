@@ -149,3 +149,25 @@ test('環狀路線經過終點旁不誤判', () => {
   assert.ok(!step([25,121.0001],4,2000).arrived)
   assert.ok(!step([25,121.0001],4,3000).arrived)
 })
+
+test('前景預警補償定位延遲，停車或過期後不再往前推', () => {
+  const sample = createApproach()
+  const fix = (m, speed = 10) => ({latitude: 25 - m / 111320, longitude: 121, heading: 0, speed, accuracy: 5})
+  const road = { lat: 25, lon: 121 }
+  sample(fix(31), 0)
+  const path = sample(fix(21), 1000)
+  const first = path.warning(road, 13, 1500)
+  assert.ok(Math.abs(first.wait - 300) <= 1)
+  assert.ok(path.warning(road, 13, 1500 + first.wait).distance <= 13)
+  assert.equal(path.warning(road, 13, 2600), null)
+  assert.equal(sample(fix(16, 0), 1800).warning(road, 13, 2000).wait, undefined)
+})
+
+test('路口已經在身後或傳送定位期間已通過就不再警告', () => {
+  const sample = createApproach()
+  const fix = m => ({latitude: 25 - m / 111320, longitude: 121, heading: 0, speed: 12, accuracy: 5})
+  const road = { lat: 25, lon: 121 }
+  sample(fix(20), 0)
+  assert.equal(sample(fix(8), 1000).warning(road, 13, 1900), null)
+  assert.equal(sample(fix(-4), 2000).warning(road, 13, 2050), null)
+})

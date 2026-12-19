@@ -185,5 +185,8 @@ initGuardian().catch(() => {
   /* 網頁版或外掛未載入 */
 })
 syncAlertPrefs() // 危險通知設定同步到原生服務
+on(type => {
+  if (type === 'setup-server' && !document.querySelector('.ob-srv')) onboarding()
+})
 if (!getServer()) onboarding()
 initWeather() // 伺服器變更時會自動重查

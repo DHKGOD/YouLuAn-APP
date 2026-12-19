@@ -1,5 +1,10 @@
 # 專題-有路安APP
 
+[下載 Android 0.2.28](https://github.com/DHKGOD/YouLuAn-APP/releases/download/v0.2.28/YouLuAn-0.2.28.apk)
+
+公開版初次使用請向管理者取得完整伺服器位址，貼上後按「開始使用」。也可在設定頁變更伺服器。網頁版直接開啟管理者提供的網址即可，使用定位提醒時請讓網頁保持在前景。
+
+
 ## 下載與使用
 
 - **Android**｜下載 [有路安 0.2.10 APK](https://github.com/DHKGOD/YouLuAn-APP/releases/download/android-v0.2.10/YouLuAn-0.2.10.apk)。安裝後向管理者索取完整伺服器位址，在 App 按「測試並儲存」。

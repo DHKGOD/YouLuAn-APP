@@ -15,11 +15,11 @@ test('website keeps the protected path and ignores a stale saved server', () => 
   assert.equal(getServer(), 'https://website.example' + key)
 })
 
-test('native Android always uses fixed production server and ignores stale localStorage', () => {
+test('public Android uses the locally configured server', () => {
   Capacitor.isNativePlatform = () => true
   assert.equal(websiteApiPath(), '')
   assert.equal(defaultServer(), FIXED_SERVER_URL)
-  assert.equal(getServer(), FIXED_SERVER_URL)
+  assert.equal(getServer(), 'https://old-server.invalid')
 })
 
 test('the website mode does not depend on device or browser identification', () => {

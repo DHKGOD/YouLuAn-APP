@@ -26,7 +26,7 @@ export const alertRadius = (base, mode) => Math.min(MAX_RADIUS, Math.round(base 
 export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavigation, onInvalid = () => {} }) {
   let enabled = false
   let watchId = null
-  let expiryTimer
+  let expiryTimer, approachTimer
   let filter
   let generation = 0
   let approach, watchdog
@@ -42,8 +42,9 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
 
   const active = (run) => enabled && !document.hidden && generation === run
 
-  function checkHotspots() {
-    if (!location || Date.now() - location.timestamp > MAX_POSITION_AGE) return
+  function checkHotspots(timer = false) {
+    clearTimeout(approachTimer)
+    if (!location || document.hidden || Date.now() - location.timestamp > 1500) return
     const basePrefs = alertPrefs()
     const nav = getNavigation()
     const baseRadius = alertRadius(basePrefs.distanceMeters, travelMode(nav, location.speed))
@@ -79,24 +80,30 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     }
     let closest = null
     let nearest = threshold
-    let bestScore = Infinity
+    let bestScore = Infinity, wait = Infinity
     for (const road of roads) {
       if (alongRoute && (road.distance_to_route_m > 24 ||
-          road.along_m < progress.along - 8 || road.along_m > progress.along + threshold)) continue
+          road.along_m < progress.along - 8 || road.along_m > progress.along + threshold + 35)) continue
       if (!levelPasses(road.level, prefs) || alerted.has(road.id) || !location.path.accepts(road)) continue
-      const distance = location.point.distanceTo([road.lat, road.lon])
+      const candidate = location.path.warning(road, threshold, now)
+      if (!candidate || Array.from(alerted.values()).some(zone => sameJunction(zone.road, road))) continue
+      if (candidate.wait) wait = Math.min(wait, candidate.wait)
+      const distance = candidate.distance
       const score = distance - (RISK_PRIORITY[road.level] ?? 0)
-      if (distance <= threshold && score < bestScore &&
-          !Array.from(alerted.values()).some(zone => sameJunction(zone.road, road))) {
+      if (distance <= threshold && score < bestScore) {
         closest = road
         nearest = distance
         bestScore = score
       }
     }
+    if (!closest && !timer && Number.isFinite(wait)) {
+      approachTimer = setTimeout(() => checkHotspots(true), wait)
+    }
     if (closest) {
-      zone = startZone(closest, nearest, now, prefs, ...offset(closest))
+      const [x, y] = offset(closest)
+      zone = startZone(closest, Math.hypot(x, y), now, prefs, x, y, location.speed)
       zone.prefs = prefs
-    } else if (zone) {
+    } else if (zone && !timer) {
       const [x,y] = offset(zone.road)
       const range = Math.hypot(x,y)
       const step = advance(zone, {range, ahead: x * zone.x + y * zone.y,
@@ -142,7 +149,9 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     }
     const { latitude, longitude } = position.coords
     const quality = filter(position)
-    if (quality === 'ignore' || quality === 'jump') return
+    if (quality === 'ignore') return
+    clearTimeout(approachTimer)
+    if (quality === 'jump') return
     if (quality !== 'ok') {
       clearTimeout(expiryTimer)
       location = null
@@ -200,6 +209,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     zone = null
     stopVoice()
     clearInterval(watchdog)
+    clearTimeout(approachTimer)
     clearTimeout(expiryTimer)
     generation += 1
     if (watchId !== null) navigator.geolocation.clearWatch(watchId)
@@ -266,7 +276,7 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
   })
 
   return {
-    recheck: checkHotspots,
+    recheck: () => checkHotspots(),
     get enabled() { return enabled },
     start(announce = true) {
       if (enabled) return

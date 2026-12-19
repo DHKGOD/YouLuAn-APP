@@ -1,7 +1,7 @@
 import { version } from '../../package.json'
 import { connectAppUpdate } from '../app-update.js'
 // 設定：伺服器位址（換雲端不必重新打包）、外觀、後台、關於
-import { api, getServer, isIOSWebsite, isNative, normalize, setServer, websiteApiPath } from '../api.js'
+import { api, FIXED_SERVER_URL, getServer, isIOSWebsite, isNative, normalize, setServer, websiteApiPath } from '../api.js'
 import { icon } from '../icons.js'
 import { openEmergency } from './emergency.js'
 import { emit, on, state } from '../store.js'
@@ -78,6 +78,7 @@ export function settingsView({ openAdmin, devWalk }) {
           <span class="cell-icon" style="background:var(--green)">${icon('wifi')}</span>
           <span class="cell-main"><span class="server-status c-2">尚未測試</span></span>
         </div>
+        ${isNative() && !FIXED_SERVER_URL ? '<button class="cell tappable" data-server-setup style="justify-content:center;color:var(--blue)">設定伺服器位址</button>' : ''}
         <button class="cell tappable" data-test style="justify-content:center;color:var(--blue);font-weight:600">測試連線</button>
       </div>
     </div>
@@ -505,6 +506,7 @@ export function settingsView({ openAdmin, devWalk }) {
       finally { button.disabled = false; renderSimulation() }
       return
     }
+    if (e.target.closest('[data-server-setup]')) emit('setup-server')
     if (e.target.closest('[data-test]')) test(true)
     if (e.target.closest('[data-admin]')) openAdmin()
     if (e.target.closest('[data-emergency]')) openEmergency()

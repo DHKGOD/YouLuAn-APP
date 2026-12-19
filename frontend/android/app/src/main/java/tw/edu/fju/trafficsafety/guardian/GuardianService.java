@@ -94,7 +94,7 @@ public class GuardianService extends Service {
     private String pendingSpeech;
     private long speechAt, requestedAt;
     private boolean speechInitialized;
-    private Location previousFix, possibleJump, displayedFix;
+    private Location previousFix, possibleJump, displayedFix, precedingFix;
     private int lastAlertId;
     private EscortBubble bubble;   // 導航護航浮動小圖示（有懸浮權限時常駐）
 
@@ -202,6 +202,7 @@ public class GuardianService extends Service {
             startForeground(ID_STATUS, n);
         }
         SharedPreferences sp = getSharedPreferences("guardian", MODE_PRIVATE);
+        main.removeCallbacks(approachCheck);
         if (intent != null) {
             lastPhoneRestore = null;
             restoringPhoneLocation = false;
@@ -218,7 +219,7 @@ public class GuardianService extends Service {
             stopSimulation();
             phoneSimulation = intent.getBooleanExtra("mockLocation", false);
             lastLat = lastLon = Double.NaN;
-            previousFix = possibleJump = displayedFix = movementCandidate = null;
+            precedingFix = previousFix = possibleJump = displayedFix = movementCandidate = null;
             movementCount = 0;
             engine.resetDirection();
             lastStatusAt = 0;
@@ -385,25 +386,27 @@ public class GuardianService extends Service {
     @SuppressLint("MissingPermission") // 外掛啟動服務前已確認定位權限
     private void startLocationUpdates() {
         if (callback != null) fused.removeLocationUpdates(callback);
-        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500)
-                .setMinUpdateIntervalMillis(250).setMinUpdateDistanceMeters(0)
+        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 300)
+                .setMinUpdateIntervalMillis(200).setMaxUpdateDelayMillis(0).setMinUpdateDistanceMeters(0)
                 .setMaxUpdateAgeMillis(0).setWaitForAccurateLocation(false).build();
         callback = new LocationCallback() {
             @Override
             public void onLocationResult(@NonNull LocationResult result) {
                 if (callback != this) return;
+                main.removeCallbacks(approachCheck);
                 Location l = result.getLastLocation();
                 if (l == null || LocationCompat.isMock(l) || !l.hasAccuracy() || l.getAccuracy() > 60) {
                     return;
                 }
                 long age = android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos();
-                if (age < 0 || age > 10_000_000_000L) return;
+                if (age < 0 || age > 1_500_000_000L) return;
                 if (previousFix != null && l.getElapsedRealtimeNanos() <= previousFix.getElapsedRealtimeNanos()) return;
                 if (previousFix != null && improbableJump(previousFix, l)
                         && (possibleJump == null || improbableJump(possibleJump, l))) {
                     possibleJump = l;
                     return;
                 }
+                precedingFix = possibleJump == null ? previousFix : null;
                 previousFix = l;
                 possibleJump = null;
                 if (displayedFix == null || l.getAccuracy() + 8f < displayedFix.getAccuracy()) {
@@ -413,7 +416,11 @@ public class GuardianService extends Service {
                 }
                 double speed = l.hasSpeed() ? l.getSpeed() : -1;
                 double metres = l.distanceTo(displayedFix);
-                if (metres < GuardianEngine.movementThreshold(displayedFix.getAccuracy(), l.getAccuracy(), speed)) {
+                if (consistentMotion(l) && l.getAccuracy() <= 15 && metres >= 1) {
+                    displayedFix = l;
+                    movementCandidate = null;
+                    movementCount = 0;
+                } else if (metres < GuardianEngine.movementThreshold(displayedFix.getAccuracy(), l.getAccuracy(), speed)) {
                     movementCount = 0;
                     movementCandidate = null;
                 } else {
@@ -870,14 +877,44 @@ public class GuardianService extends Service {
         }
     }
 
+    private static boolean reliableBearing(Location l) {
+        return l.hasBearing() && (Build.VERSION.SDK_INT < 26 || !l.hasBearingAccuracy()
+                || l.getBearingAccuracyDegrees() <= 30);
+    }
+
+    private boolean consistentMotion(Location l) {
+        Location prev = precedingFix;
+        if (prev == null || !prev.hasSpeed() || !l.hasSpeed() || !reliableBearing(l)
+                || !reliableBearing(prev) || prev.getAccuracy() > 15) return false;
+        if (Build.VERSION.SDK_INT >= 26 && l.hasSpeedAccuracy()
+                && l.getSpeedAccuracyMetersPerSecond() > Math.min(2.5, l.getSpeed() * .5)) return false;
+        double seconds = (l.getElapsedRealtimeNanos() - prev.getElapsedRealtimeNanos()) / 1e9;
+        return GuardianEngine.steadyMotion(seconds, prev.getSpeed(), l.getSpeed(),
+                prev.getBearing(), l.getBearing(), prev.distanceTo(l));
+    }
+
+    private final Runnable approachCheck = () -> checkGps(true);
+
     private void checkGps() {
+        checkGps(false);
+    }
+
+    private void checkGps(boolean timer) {
+        main.removeCallbacks(approachCheck);
         Location l = previousFix;
-        if (l == null || instance != this || simRoute != null ||
-                android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 5_000_000_000L) return;
-        GuardianEngine.Alert a = engine.onGps(lastLat, lastLon,
-                l.hasSpeed() ? l.getSpeed() : -1, System.currentTimeMillis(), l.getAccuracy(),
-                l.hasBearing() ? l.getBearing() : Double.NaN, h -> (routeIds == null || routeIds.contains(h.id)) && levelPasses(this, h.level));
+        if (l == null || callback == null || instance != this || simRoute != null) return;
+        double age = (android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1e9;
+        double interval = precedingFix == null ? 0 :
+                (l.getElapsedRealtimeNanos() - precedingFix.getElapsedRealtimeNanos()) / 1e9;
+        double speed = l.hasSpeed() ? l.getSpeed() : -1;
+        // 藍點仍有防飄移門檻。行進時預警直接讀取這一筆 GPS，不等畫面追上來。
+        Location fix = speed >= .8 || displayedFix == null ? l : displayedFix;
+        GuardianEngine.Alert a = engine.onLiveGps(fix.getLatitude(), fix.getLongitude(), speed,
+                System.currentTimeMillis(), l.getAccuracy(), reliableBearing(l) ? l.getBearing() : Double.NaN,
+                age, interval, consistentMotion(l), timer,
+                h -> (routeIds == null || routeIds.contains(h.id)) && levelPasses(this, h.level));
         if (a != null) alert(a);
+        else if (!timer && engine.nextCheckMs() > 0) main.postDelayed(approachCheck, engine.nextCheckMs());
     }
 
     private void maybeReload(double lat, double lon) {
