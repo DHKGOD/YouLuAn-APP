@@ -285,10 +285,8 @@ export function actionSheet({ title, message, options, value }) {
 
 /* 免責聲明 */
 export const DISCLAIMER = '依官方歷史事故統計提醒注意，不保證路況安全'
-export function disclaimer(text = DISCLAIMER) {
-  return `<div class="disclaimer">${icon('info')}<span>${esc(
-    text
-  )}。資料來源：內政部警政署 115 年 A2 類交通事故開放資料。</span></div>`
+export function disclaimer() {
+  return ''
 }
 
 export function skeletonList(n = 4) {

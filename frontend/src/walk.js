@@ -10,12 +10,13 @@ import { $, LEVEL, el, esc, fmt, haptic, segmented, toastError } from './ui.js'
 
 const WALK_MPS = 1.25 // 一般步行速度（公尺/秒）
 export const SPEECH_RATE = 1.22
-export const SPEECH_LEAD_SECONDS = 2.4
+export const SPEECH_LEAD_SECONDS = 0.6
 
-/** 依目前移動速度（含模擬倍速）計算語音提前補償距離，確保預警在進路口前播完。 */
-export function leadDistanceMeters(speedMps) {
-  if (!(speedMps > 0)) return 0
-  return Math.min(180, speedMps * SPEECH_LEAD_SECONDS)
+/** 依移動速度與使用者設定距離計算微小語音提前補償，上限為 min(15m, max(3m, distanceMeters * 0.3))。 */
+export function leadDistanceMeters(speedMps, distanceMeters = 60) {
+  if (!(speedMps > 1.5)) return 0
+  const cap = Math.min(15, Math.max(3, distanceMeters * 0.3))
+  return Math.min(cap, speedMps * SPEECH_LEAD_SECONDS)
 }
 
 /** 通過路口的判定距離：剛過完路口即刻播報「通過」，不拖到走遠才響。 */
@@ -303,7 +304,7 @@ export function startWalk({
         $('.walk-next', panel).textContent = `下一個危險路口：${ahead.name}（${fmt.dist(
           Math.max(0, gap)
         )}）`
-        const triggerDist = prefs.distanceMeters + leadDistanceMeters(BASE_MPS * speed)
+        const triggerDist = prefs.distanceMeters + leadDistanceMeters(BASE_MPS * speed, prefs.distanceMeters)
         if (gap <= triggerDist && !alerted.has(ahead.id)) {
           alerted.add(ahead.id)
           if (levelPasses(ahead.level, prefs)) {

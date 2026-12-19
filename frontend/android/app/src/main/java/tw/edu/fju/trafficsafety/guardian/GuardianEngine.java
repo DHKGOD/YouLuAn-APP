@@ -9,7 +9,7 @@ import java.util.Map;
  * 守護模式的判斷邏輯（純 Java，不依賴 Android，方便單元測試）。
  *
  * 規則：
- * 1. 使用者設定的距離（10–100 m）是步行基準；騎車 ×1.6、開車／搭車 ×2.5（上限 280 m），「自動」依速度判斷。
+ * 1. 嚴格以使用者設定的距離（10–100 m）為提醒基準，僅依速度加上受比例約束的微小語音提前緩衝（最多 15 m）。
  * 2. 搭乘大眾運輸（transit）時不提醒（乘客不需要路口提醒）。
  * 3. 只在「正在接近」路口時提醒：距離比上一次定位更近，或剛進入範圍。
  * 4. 同一個路口 10 分鐘內不重複提醒。
@@ -75,34 +75,42 @@ public class GuardianEngine {
 
     public static final int MAX_RADIUS = 280;
     public static final int MAX_LEAD_RADIUS = 360;
-    /** 語音啟動延遲＋語句播報時間補償秒數（配合 1.22x 語速，確保在進入路口前播完）。 */
-    public static final double SPEECH_LEAD_SECONDS = 2.4;
+    /** 語音啟動延遲微小補償秒數（嚴格受使用者設定距離比例約束，避免提早太多播報）。 */
+    public static final double SPEECH_LEAD_SECONDS = 0.6;
     private int currentRadius = 60;
 
-    /** 交通方式的距離倍率：速度越快越早提醒。 */
+    /** 尊重使用者明確設定的提醒距離（不再依交通方式自動放大倍數）。 */
     public static double modeFactor(String mode) {
-        return "bike".equals(mode) ? 1.6 : ("car".equals(mode) || "transit".equals(mode)) ? 2.5 : 1.0;
+        return 1.0;
     }
 
-    /** 依移動速度計算語音提前補償距離（低速步行不額外膨脹半徑；騎車／行車／高倍速模擬線性補償）。 */
-    public static double leadMeters(double speed) {
+    /** 依移動速度與設定距離計算微小語音提前補償：上限為 min(15m, max(3m, distanceMeters * 0.3))。 */
+    public static double leadMeters(double speed, double distanceMeters) {
         if (!(speed > 1.5)) return 0.0;
-        return Math.min(180.0, (speed - 1.2) * SPEECH_LEAD_SECONDS);
+        double cap = Math.min(15.0, Math.max(3.0, distanceMeters * 0.3));
+        return Math.min(cap, speed * SPEECH_LEAD_SECONDS);
     }
 
-    /** 實際提醒半徑：設定距離 × 交通方式倍率，最多 280 公尺。 */
+    public static double leadMeters(double speed) {
+        return leadMeters(speed, 60.0);
+    }
+
+    /** 實際提醒半徑：直接以使用者設定距離為準（上限 280 公尺）。 */
     public synchronized int radiusFor(String mode) {
         return (int) Math.min(MAX_RADIUS, Math.round(alertMeters * modeFactor(mode)));
     }
 
-    /** 含速度提前補償的有效提醒半徑（確保語音在抵達路口前完整播完）。 */
+    /** 含比例受限速度緩衝的有效提醒半徑（設 10m 時為 10–13m，絕不膨脹成 45m/110m）。 */
     public synchronized int effectiveRadius(String mode, double speed) {
-        return (int) Math.min(MAX_LEAD_RADIUS, radiusFor(mode) + Math.round(leadMeters(speed)));
+        int base = radiusFor(mode);
+        return (int) Math.min(MAX_LEAD_RADIUS, base + Math.round(leadMeters(speed, base)));
     }
 
-    // 距離太短時後段會和前段重疊（10 公尺時都變成 5 公尺而永遠不會播），因此自動減少段數。
+    // 短距離（<=40m）只播報 1 次避免吵雜；中距離（45–85m）最多 2 段；長距離（>=90m）才 3 段。
     static int usableStages(int stages, double radius) {
-        return radius < 20 ? 1 : radius < 40 ? Math.min(stages, 2) : stages;
+        if (radius <= 40) return 1;
+        if (radius < 90) return Math.min(stages, 2);
+        return stages;
     }
 
     private int stageAt(double distance, double radius) {
@@ -111,9 +119,9 @@ public class GuardianEngine {
 
     private int stageAt(double distance, double radius, double speed) {
         int n = usableStages(stages, radius);
-        double lead = leadMeters(speed);
-        if (n == 3 && distance <= Math.max(10, Math.round(radius * .25 / 5) * 5) + lead) return 3;
-        if (n > 1 && distance <= Math.max(10, Math.round(radius * (n == 2 ? .42 : .58) / 5) * 5) + lead) return 2;
+        double lead = leadMeters(speed, radius);
+        if (n == 3 && distance <= Math.min(radius - 30, Math.max(10, Math.round(radius * .25 / 5) * 5) + lead)) return 3;
+        if (n > 1 && distance <= Math.min(radius - 15, Math.max(10, Math.round(radius * (n == 2 ? .42 : .58) / 5) * 5) + lead)) return 2;
         return 1;
     }
 
@@ -126,7 +134,7 @@ public class GuardianEngine {
         double x = (current.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
         double y = (current.lat - lat) * 111320;
         double range = Math.hypot(x, y);
-        if (range > currentRadius + Math.round(leadMeters(speed)) + 60 || !allowed.test(current) || gap > 15000) {
+        if (range > currentRadius + Math.round(leadMeters(speed, currentRadius)) + 60 || !allowed.test(current) || gap > 15000) {
             current = null;
             return null;
         }
@@ -172,7 +180,7 @@ public class GuardianEngine {
     /** 目前路口之外，提醒範圍（再多 30 公尺）內、位在前方的其他危險路口；沒有則回傳 null。 */
     private Hotspot denseNext(double lat, double lon, java.util.function.Predicate<Hotspot> allowed) {
         double scale = 111320 * Math.cos(Math.toRadians(lat));
-        double reach = Math.max(currentRadius, 80) + 30;
+        double reach = Math.max(currentRadius, 40) + 30;
         boolean hasDirection = dx != 0 || dy != 0;
         Hotspot best = null;
         double bestDistance = Double.MAX_VALUE;

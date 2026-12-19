@@ -166,9 +166,26 @@ final class SimulationSpeedBubble {
                 rebuild();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(74), dp(34));
-            lp.bottomMargin = choice == CHOICES[CHOICES.length - 1] ? 0 : dp(4);
+            lp.bottomMargin = choice == CHOICES[CHOICES.length - 1] ? dp(6) : dp(4);
             panel.addView(speedBtn, lp);
         }
+
+        // 底部分隔線＋結束模擬按鈕（柔和紅底高對比，不撐寬膠囊）
+        View endDivider = new View(service);
+        endDivider.setBackgroundColor(0x33ffffff);
+        LinearLayout.LayoutParams endDivLp = new LinearLayout.LayoutParams(dp(56), Math.max(1, dp(1)));
+        endDivLp.bottomMargin = dp(6);
+        panel.addView(endDivider, endDivLp);
+
+        TextView stopBtn = makeActionButton(
+                "■ 結束",
+                0xd9dc2626,
+                0xccfca5a5,
+                0xffffffff
+        );
+        stopBtn.setContentDescription("結束模擬");
+        stopBtn.setOnClickListener(v -> service.stopSimulationFromBubble());
+        panel.addView(stopBtn, actionParams(0));
     }
 
     private String statusLabel(int rate, boolean paused, boolean reversed) {

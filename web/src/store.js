@@ -4,7 +4,7 @@ import DEMO_ROUTE from './data/demo-route.json'
 
 const listeners = new Set()
 
-export const MODE_LABEL = { foot: '步行', bike: '自行車', car: '汽機車' }
+export const MODE_LABEL = { foot: '步行', bike: '機慢車(有路安)', car: '汽機車' }
 export const DEMO = { ...DEMO_ROUTE, mode: 'foot', demo: true }
 
 /** 需要一個位置或路線、但目前是探索模式（沒有路線）時，用 Demo 路線代替。 */

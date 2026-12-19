@@ -76,11 +76,11 @@ export function openPlanner({ navigating = false, current = () => null } = {}) {
   pick.addEventListener('click', async () => {
     const v = await actionSheet({
       title: '交通方式',
-      message: '依交通方式選可走的道路。機車和自行車路權不同，機車路線由 Google 地圖提供。',
+      message: '依交通方式選可走的道路。機車和機慢車(有路安)路權不同，機車路線由 Google 地圖提供。',
       value: mode,
       options: [
         { value: 'foot', label: '步行', icon: 'walk' },
-        { value: 'bike', label: '自行車', icon: 'bike' },
+        { value: 'bike', label: '機慢車(有路安)', icon: 'bike' },
         { value: 'moto', label: '機車（Google 地圖）', icon: 'bike' },
         { value: 'car', label: '汽車', icon: 'car' },
       ],

@@ -110,8 +110,7 @@ export function rankingView({ openReport }) {
         <button class="chip" data-act="period"></button>
       </div>
     </div>
-    <div class="section"><div class="section-header rank-head"></div><div class="rank-list"></div></div>
-    ${disclaimer()}`
+    <div class="section"><div class="section-header rank-head"></div><div class="rank-list"></div></div>`
   const seg = segmented(SCOPES, scope, (v) => {
     scope = v
     searched = null

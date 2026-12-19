@@ -217,21 +217,6 @@ export function settingsView({ openAdmin, devWalk }) {
       </div>
       <div class="section-footer update-status" role="status"></div>
     </div>` : ''}
-    <div class="section">
-      <div class="section-header">資料與系統</div>
-      <div class="list">
-        <button class="cell tappable" data-admin style="--sep-inset:58px">
-          <span class="cell-icon" style="background:var(--indigo)">${icon('database')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">資料庫狀態</span></span>
-          <span class="cell-value db-count"></span><span class="chev">${icon('chevronRight')}</span>
-        </button>
-        <div class="cell" style="--sep-inset:58px">
-          <span class="cell-icon" style="background:var(--purple)">${icon('sparkles')}</span>
-          <span class="cell-main"><span class="cell-title" style="display:block">AI 模型</span></span>
-          <span class="cell-value ai-ver">—</span>
-        </div>
-      </div>
-    </div>
 
     <div class="section">
       <div class="app-icon-hero">
@@ -279,11 +264,11 @@ export function settingsView({ openAdmin, devWalk }) {
     try {
       const s = await api('/api/admin/stats')
       const acc = s.tables.find((t) => t.table === 'accident')?.rows
-      $('.db-count', p.el).textContent = `${fmt.n(acc)} 件事故`
+      if ($('.db-count', p.el)) $('.db-count', p.el).textContent = `${fmt.n(acc)} 件事故`
       const models = await api('/api/ai/models')
       // App 的 AI 情境預測使用 cause_scenario（cause_full 只是對照模型）
       const active = models.find((m) => m.is_active && m.name === 'cause_scenario')
-      $('.ai-ver', p.el).textContent = active ? `情境預測 v${active.version}` : '尚未訓練'
+      if ($('.ai-ver', p.el)) $('.ai-ver', p.el).textContent = active ? `情境預測 v${active.version}` : '尚未訓練'
     } catch {
       /* 離線 */
     }

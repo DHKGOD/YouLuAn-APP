@@ -14,8 +14,8 @@ const MAX_POSITION_AGE = 10000
 const ALERT_COOLDOWN = 10 * 60 * 1000
 const MIN_ACCIDENTS = 3 // 和地圖／導航一致，只提醒至少 3 件事故的路口
 const MAX_RADIUS = 280
-// 設定距離是步行基準；騎車 ×1.6、開車 ×2.5，速度越快越早提醒。
-const MODE_FACTOR = { foot: 1, bike: 1.6, car: 2.5, moto: 2.5 }
+// 尊重使用者設定的提醒距離（不再依交通方式自動放大倍數）。
+const MODE_FACTOR = { foot: 1, bike: 1, car: 1, moto: 1 }
 export function travelMode(nav, speed) {
   if (nav && !nav.nearby && MODE_FACTOR[nav.route?.mode]) return nav.route.mode
   if (!(speed > 0) || speed < 2.5) return 'foot'
@@ -46,8 +46,9 @@ export function createWebGuardian({ onStatus, onPosition, onOpenReport, getNavig
     if (!location || Date.now() - location.timestamp > MAX_POSITION_AGE) return
     const basePrefs = alertPrefs()
     const nav = getNavigation()
-    const threshold = Math.min(360, alertRadius(basePrefs.distanceMeters, travelMode(nav, location.speed)) + Math.round(leadMeters(location.speed)))
-    const prefs = { ...basePrefs, distanceMeters: threshold }
+    const baseRadius = alertRadius(basePrefs.distanceMeters, travelMode(nav, location.speed))
+    const threshold = Math.min(360, baseRadius + Math.round(leadMeters(location.speed, baseRadius)))
+    const prefs = { ...basePrefs, distanceMeters: baseRadius }
     const progress = nav && routeProgress([location.point.lat, location.point.lng], nav.route.points)
     const alongRoute = nav && !nav.nearby
     if (alongRoute && (!progress || progress.distance > 25)) {

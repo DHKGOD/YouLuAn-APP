@@ -281,6 +281,11 @@ public class GuardianService extends Service {
         super.onTaskRemoved(rootIntent);
     }
 
+    /** 從 Google 地圖綠色懸浮球點擊「結束」：立即完整結束模擬並清理所有資源與同步前端狀態。 */
+    void stopSimulationFromBubble() {
+        shutdownCompletely();
+    }
+
     /** 100% 徹底關閉：停止模擬與真實定位、移除所有懸浮球、撤除 Mock GPS、中斷語音並釋放音訊焦點、清除全部通知並結束前景服務。 */
     void shutdownCompletely() {
         Runnable action = () -> {
@@ -317,6 +322,10 @@ public class GuardianService extends Service {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
                 else stopForeground(true);
             } catch (Exception ignored) { }
+            StatusListener currentListener = listener;
+            if (currentListener != null) {
+                try { currentListener.onStatus(idleStatus()); } catch (Exception ignored) { }
+            }
             stopSelf();
         };
         if (Looper.myLooper() == Looper.getMainLooper()) action.run();

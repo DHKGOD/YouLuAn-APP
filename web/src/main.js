@@ -154,7 +154,6 @@ function onboarding() {
         <div class="t-footnote c-2 ob-msg" style="text-align:left;padding:8px 4px 0">請向提供此 App 的管理者取得完整位址，再貼上測試</div>
         <button class="btn btn-primary btn-block ob-go" style="margin-top:20px">開始使用</button>
         <button class="btn btn-block ob-skip" style="margin-top:6px;color:var(--blue);font-weight:500">稍後再設定</button>
-        <div class="t-caption c-2" style="margin-top:22px">依官方歷史事故統計提醒注意，不保證路況安全</div>
       </div>
     </div>`)
   document.body.appendChild(o)

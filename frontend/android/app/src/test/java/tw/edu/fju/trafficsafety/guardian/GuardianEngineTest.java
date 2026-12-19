@@ -71,18 +71,18 @@ public class GuardianEngineTest {
     }
 
     @Test
-    public void carAlertsEarlierThanWalking() {
+    public void radiusStrictlyRespectsUserDistanceAcrossModes() {
         long t = 0;
-        assertNull(e.onLocation(HLAT - 400 * M, HLON, 15, t += 1000));
-        assertNull(e.onLocation(HLAT - 200 * M, HLON, 15, t += 1000)); // 60 × 2.5 = 150 m 外
-        GuardianEngine.Alert a = e.onLocation(HLAT - 140 * M, HLON, 15, t += 1000);
+        assertNull(e.onLocation(HLAT - 200 * M, HLON, 15, t += 1000));
+        assertNull(e.onLocation(HLAT - 100 * M, HLON, 15, t += 1000)); // 60m + 小緩衝(<=9m) 外不提早播報
+        GuardianEngine.Alert a = e.onLocation(HLAT - 65 * M, HLON, 15, t += 1000);
         assertNotNull(a);
         assertEquals("car", a.mode);
-        assertEquals(150, e.radiusFor("car"));
-        assertEquals(96, e.radiusFor("bike"));
+        assertEquals(60, e.radiusFor("car"));
+        assertEquals(60, e.radiusFor("bike"));
         assertEquals(60, e.radiusFor("foot"));
         e.setAlertMeters(100);
-        assertEquals(250, e.radiusFor("car")); // 100 × 2.5，上限 280
+        assertEquals(100, e.radiusFor("car"));
     }
 
     @Test
@@ -97,8 +97,9 @@ public class GuardianEngineTest {
     @Test
     public void shortDistanceUsesFewerStages() {
         assertEquals(1, GuardianEngine.usableStages(3, 10));
-        assertEquals(2, GuardianEngine.usableStages(3, 30));
-        assertEquals(3, GuardianEngine.usableStages(3, 60));
+        assertEquals(1, GuardianEngine.usableStages(3, 40));
+        assertEquals(2, GuardianEngine.usableStages(3, 60));
+        assertEquals(3, GuardianEngine.usableStages(3, 90));
         e.setStages(3);
         e.setAlertMeters(10);
         assertNotNull(e.onGps(HLAT - 9 * M, HLON, 1, 1000, 4, 0, h -> true)); // 10 m 時仍會提醒一次
@@ -191,11 +192,12 @@ public class GuardianEngineTest {
     @Test public void stageCountsAndExit() {
         for (int n : new int[]{1,2,3}) {
             e = new GuardianEngine();
+            e.setAlertMeters(90);
             e.setStages(n);
             e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1,"甲 / 乙",HLAT,HLON,"high",5)));
             int count = 0;
             long time = 0;
-            for (double d : new double[]{59,50,34,24,14,3}) {
+            for (double d : new double[]{88,70,50,35,22,10,3}) {
                 if (fix(d, time+=5000) != null) count++;
             }
             assertEquals(n,count);
@@ -330,9 +332,9 @@ public class GuardianEngineTest {
                 }
             }
             assertTrue("speed=" + spd + " 必須提前觸發預警", warnedAt > 0);
-            // 剩餘抵達時間必須大於語音播報時間（2.4 秒），保證進入路口前已播完
-            assertTrue("speed=" + spd + " warnedAt=" + warnedAt + " 必須在進路口前播完",
-                    warnedAt / spd >= GuardianEngine.SPEECH_LEAD_SECONDS);
+            // 觸發點緊貼使用者設定（60m + 最多 15m 緩衝）且在進路口前觸發
+            assertTrue("speed=" + spd + " warnedAt=" + warnedAt + " 必須貼近 60m 設定不暴衝",
+                    warnedAt >= 55 && warnedAt <= 76);
             assertFalse("speed=" + spd + " 必須觸發通過", Double.isNaN(passedAt));
             assertTrue("speed=" + spd + " passedAt=" + passedAt + " 通過必須在剛過路口 10 公尺內即刻觸發",
                     passedAt >= 3.5 && passedAt <= 10.5);
@@ -387,6 +389,38 @@ public class GuardianEngineTest {
         bg.resetDirection();
         bg.onGps(HLAT - 47 * M, HLON, 1.5, t + 5000, 6.0, 0, h -> true);
         assertNotNull(bg.onGps(HLAT - 40 * M, HLON, 1.5, t + 9500, 6.0, 0, h -> true));
+    }
+
+    @Test public void tenMeterSettingTriggersNearTenMetersOnceAcrossAllSpeeds() {
+        // 針對使用者實測回饋：設定 10 公尺時，無論步行、騎車或 2x/4x/10x 模擬，
+        // 絕不在 45m 或 110m 提早播報，只在 ~10–14m 觸發 1 次預警＋離開時 1 次「通過」。
+        double[] speeds = new double[]{1.25, 2.5, 5.0, 12.5};
+        for (double spd : speeds) {
+            GuardianEngine sim = new GuardianEngine();
+            sim.setAlertMeters(10);
+            sim.setStages(3);
+            sim.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(1, "中正路 / 思源路", HLAT, HLON, "high", 20)));
+            long t = 0;
+            double d = 130.0;
+            int warns = 0, passes = 0;
+            double firstWarnAt = -1;
+            while (d >= -30.0) {
+                t += 250;
+                d -= spd * 0.25;
+                GuardianEngine.Alert a = sim.onGps(HLAT - d * M, HLON, spd, t, 5, 0, h -> true);
+                if (a != null) {
+                    if (a.passed) passes++;
+                    else {
+                        warns++;
+                        if (firstWarnAt < 0) firstWarnAt = d;
+                    }
+                }
+            }
+            assertEquals("speed=" + spd + " 設定 10m 時每個路口只應預警 1 次", 1, warns);
+            assertTrue("speed=" + spd + " 預警應在 ~10–14m 內，不應在 45m/110m 提早，實際=" + firstWarnAt,
+                    firstWarnAt >= 5.0 && firstWarnAt <= 14.5);
+            assertEquals("speed=" + spd + " 離開路口應觸發 1 次通過", 1, passes);
+        }
     }
 
     @Test public void serviceTimingAndConciseVoiceConstants() {

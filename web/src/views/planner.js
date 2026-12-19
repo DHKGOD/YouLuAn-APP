@@ -101,7 +101,7 @@ export function openPlanner({ navigating = false, current = () => null } = {}) {
       options: [
         { value: 'auto', label: '自動（依距離）', icon: 'sparkles' },
         { value: 'foot', label: '步行', icon: 'walk' },
-        { value: 'bike', label: '自行車', icon: 'bike' },
+        { value: 'bike', label: '機慢車(有路安)', icon: 'bike' },
         { value: 'car', label: '汽機車', icon: 'car' },
       ],
     })

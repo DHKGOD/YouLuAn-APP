@@ -116,7 +116,6 @@ export function mapView({ openReport, startWalk }) {
                 'warning'
               )}離線</span></span></span>
               <span class="ap-card-s">事故 <b class="s-acc">–</b> 件</span>
-              <span class="ap-card-note">依 115 年官方歷史事故統計</span>
             </span>
             <button class="ap-more" data-act="more" aria-label="更多">${icon('ellipsis')}</button>
           </div>
@@ -134,7 +133,6 @@ export function mapView({ openReport, startWalk }) {
           </div>
           <div class="ap-sec sheet-head"><span class="sec-list">路線上的危險路口</span><span class="head-count"></span></div>
           <div class="hs-list">${skeletonList(5)}</div>
-          ${disclaimer()}
         </div>
       </div></div>
     </section>`)
@@ -606,8 +604,8 @@ export function mapView({ openReport, startWalk }) {
         <span class="rank ${h.level}">${h.rank}</span>
         <span class="cell-main">
           <span class="cell-title" style="display:block">${esc(h.name)}</span>
-          <span class="cell-sub" style="display:block">${LEVEL[h.level].label}・${
-          state.route ? `距起點 ${fmt.dist(h.along_m)}` : esc(h.district || '')
+          <span class="cell-sub" style="display:block">${
+          state.route ? `距離 ${fmt.dist(h.along_m)}` : esc(h.district || '')
         }</span>
         </span>
         <span class="hs-count"><span class="num">${

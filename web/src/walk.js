@@ -444,7 +444,7 @@ export function startWalk({
         // 加速時也比對這一格移動經過的路口，避免跨過才檢查。
         const currentMps = (transport.kmh / 3.6) * speed
         const danger = orderedHotspots.find((road) => road.along_m >= previousDist - 10
-          && road.along_m <= dist + prefs.distanceMeters + leadMeters(currentMps)
+          && road.along_m <= dist + prefs.distanceMeters + leadMeters(currentMps, prefs.distanceMeters)
           && !alerted.has(road.id) && levelPasses(road.level, prefs))
         const now = performance.now()
         if (zone && !levelPasses(zone.road.level, prefs)) zone = null
