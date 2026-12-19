@@ -1,5 +1,16 @@
 # 公開副本交接
 
+## 2026-12-19｜0.2.31 語音降音與音量增益
+
+- Android、網頁版與 web 版本統一為 0.2.31（versionCode 231）。
+- 新增共用原生 `VoiceAnnouncer`，整合 `GuardianService` 與 `GuardianPlugin` 所有語音路徑（背景守護、Google 地圖模擬、App 內模擬、設定頁試聽）：
+  - 統一單一 `AudioFocusRequest`（`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` + `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` + `CONTENT_TYPE_SPEECH` + 明確 listener），播報前預留 90 ms 降音前導、播完延遲 220 ms 釋放，並以單調遞增序號避免舊句 `onStop` 誤釋放新句焦點。
+  - 以 `synthesizeToFile` 快取合成 WAV 搭配 `MediaPlayer` 與 `LoudnessEnhancer`（50% 以上線性提供最高 +1200 mB / +12 dB 增益），若裝置不支援或失敗自動降級回 `tts.speak`。
+- G04 已更新網頁、Android 更新 APK 與 manifest（0.2.31 / 231），沿用原網址，未重啟後端或通道，未更動資料庫。線上 health、首頁、JS bundle、manifest 與 APK 下載雜湊已核對。
+- GitHub 公開 APK 另建，不含伺服器位址；掃描 APK 內文字資源 0 筆私人通道網址。兩份 APK 沿用原正式簽章。
+- 測試：Android JUnit 57（含新增 VoiceAnnouncerTest 6 項）、前端 JS 24、網頁 JS 27、雙指旋轉觸控 2 項全數通過。
+- 實機待測：通勤背景聽音樂／玩遊戲時的降音幅度與 90%–100% 播報響度、手機「檢查更新」覆蓋安裝，以及實機道路測試。
+
 ## 2026-12-19｜0.2.30 正式發布
 
 - Android、網頁版與 web 版本統一為 0.2.30（versionCode 230）。包含 0.2.29 的短時速度推估與兩版地圖雙指旋轉、羅盤回正，以及 0.2.30 的 Android 沿路線距離判斷與直行減速防漏報。

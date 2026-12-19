@@ -12,15 +12,10 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
-import android.speech.tts.UtteranceProgressListener;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.speech.tts.TextToSpeech;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -83,17 +78,14 @@ public class GuardianService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private FusedLocationProviderClient fused;
     private LocationCallback callback;
-    private TextToSpeech tts;
-    private boolean ttsReady;
+    private VoiceAnnouncer announcer;
     private String server = "";
     private double loadLat = Double.NaN, loadLon = Double.NaN;
     private boolean loading;
     private double lastLat = Double.NaN, lastLon = Double.NaN;
     private long lastStatusAt;
     private String lastAlertText = "";
-    private String pendingSpeech;
-    private long speechAt, requestedAt;
-    private boolean speechInitialized;
+    private long requestedAt;
     private final GuardianEngine.MotionWindow motion = new GuardianEngine.MotionWindow();
     private Location previousFix, possibleJump, displayedFix, precedingFix;
     private int lastAlertId;
@@ -130,10 +122,7 @@ public class GuardianService extends Service {
     private boolean fixedHotspots;          // 使用 App 傳來的路線危險路口，不向伺服器下載
     private boolean loadFailed;             // 最近一次下載附近路口失敗（介面顯示警告）
     static final int MIN_GUARDIAN_ACCIDENTS = 3; // 和地圖／導航一致：至少 3 件事故才提醒
-    private AudioManager audio;
-    private AudioFocusRequest focusRequest;
-    private volatile String speakingId;
-    private volatile long speechRequestedAt;
+    // 語音播報與 AudioFocus 統一由 VoiceAnnouncer 管理
 
     public static boolean isRunning() {
         return instance != null;
@@ -167,30 +156,8 @@ public class GuardianService extends Service {
         bubble = new EscortBubble(this);
         bubble.setHidden(appVisible);
         fused = LocationServices.getFusedLocationProviderClient(this);
-        tts = new TextToSpeech(this, status -> {
-            if (instance != this || tts == null) return;
-            speechInitialized = true;
-            if (status == TextToSpeech.SUCCESS) {
-                int r = tts.setLanguage(Locale.TAIWAN);
-                if (r < 0) r = tts.setLanguage(Locale.CHINESE);
-                ttsReady = r >= 0;
-                tts.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 搭配音訊焦點暫時壓低音樂
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String id) {
-                        if (id.equals(speakingId) && speechRequestedAt > 0)
-                            engine.recordSpeechDelay(android.os.SystemClock.elapsedRealtime() - speechRequestedAt);
-                    }
-                    @Override public void onDone(String id) { releaseSpeechFocus(id); }
-                    @Override public void onError(String id) { releaseSpeechFocus(id); }
-                    @Override public void onStop(String id, boolean interrupted) { releaseSpeechFocus(id); }
-                });
-            }
-            if (pendingSpeech != null && System.currentTimeMillis() - speechAt < 1000)
-                speak(pendingSpeech);
-            pendingSpeech = null;
-        });
+        announcer = VoiceAnnouncer.get(this);
+        announcer.warmup();
         loadCache();
     }
 
@@ -270,7 +237,6 @@ public class GuardianService extends Service {
             } else startLocationUpdates();
         }
         applyAlertPrefs();
-        if (tts != null) tts.setSpeechRate(SPEECH_RATE);
         sp.edit().putBoolean("simulating", simRoute != null).putBoolean("phoneSimulation", phoneSimulation).apply();
         if ("bubble".equals(alertPrefs(this).getString("style", "bubble"))) bubble.show();
         if (intent != null && simRoute != null && !phoneSimulation) {
@@ -315,10 +281,7 @@ public class GuardianService extends Service {
                 fused.removeLocationUpdates(callback);
                 callback = null;
             }
-            if (tts != null) tts.stop();
-            pendingSpeech = null;
-            speakingId = null;
-            abandonSpeechFocus();
+            if (announcer != null) announcer.stop();
             try {
                 NotificationManagerCompat nm = NotificationManagerCompat.from(this);
                 nm.cancel(ID_STATUS);
@@ -352,14 +315,7 @@ public class GuardianService extends Service {
             fused.removeLocationUpdates(callback);
             callback = null;
         }
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
-            tts = null;
-        }
-        pendingSpeech = null;
-        speakingId = null;
-        abandonSpeechFocus();
+        if (announcer != null) announcer.stop();
         try {
             NotificationManagerCompat nm = NotificationManagerCompat.from(this);
             nm.cancel(ID_STATUS);
@@ -1189,7 +1145,7 @@ public class GuardianService extends Service {
             else bubble.remove();
             if ("none".equals(prefs.getString("style", "bubble"))) {
                 if (lastAlertId != 0) NotificationManagerCompat.from(this).cancel(lastAlertId);
-                if (tts != null) tts.stop();
+                if (announcer != null) announcer.stop();
             }
         });
     }
@@ -1236,64 +1192,17 @@ public class GuardianService extends Service {
 
     private void speakInternal(String s, Float overrideVolume, boolean forcePreview) {
         if (!forcePreview && !alertPrefs(this).getBoolean("voice", true)) return; // 設定關閉語音播報
-        if (!speechInitialized) {
-            pendingSpeech = s;
-            speechAt = System.currentTimeMillis();
-            return;
-        }
-        if (tts != null && ttsReady) {
-            tts.setSpeechRate(SPEECH_RATE); // 俐落語速，配合 QUEUE_FLUSH 立即打斷舊播報
-            float vol = overrideVolume != null
-                    ? Math.max(0.2f, Math.min(1.0f, overrideVolume))
-                    : voiceVolume(this);
-            Bundle p = new Bundle();
-            p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol);
-            String id = "guardian-" + System.currentTimeMillis();
-            speechRequestedAt = !forcePreview && simRoute == null && s.startsWith("前方")
-                    ? android.os.SystemClock.elapsedRealtime() : 0;
-            speakingId = id;
-            requestSpeechFocus();
-            if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, id) == TextToSpeech.SUCCESS) return;
-            releaseSpeechFocus(id);
-        }
-        android.widget.Toast.makeText(this, "無法播報，請檢查中文語音引擎", android.widget.Toast.LENGTH_SHORT).show();
-    }
-
-    /** 播報前取得短暫音訊焦點，讓音樂等其他聲音暫時降低音量。 */
-    private void requestSpeechFocus() {
-        try {
-            if (audio == null) audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-            if (audio == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (focusRequest == null) focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                        .build();
-                audio.requestAudioFocus(focusRequest);
-            } else {
-                audio.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
-            }
-        } catch (RuntimeException ignored) { /* 取不到焦點仍照常播報 */ }
-    }
-
-    /** 只有最後一句播完才歸還焦點（QUEUE_FLUSH 中斷的舊句子不歸還）。 */
-    private void releaseSpeechFocus(String id) {
-        if (id == null || !id.equals(speakingId)) return;
-        speakingId = null;
-        abandonSpeechFocus();
-    }
-
-    @SuppressWarnings("deprecation")
-    private void abandonSpeechFocus() {
-        try {
-            if (audio == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (focusRequest != null) audio.abandonAudioFocusRequest(focusRequest);
-            } else {
-                audio.abandonAudioFocus(null);
-            }
-        } catch (RuntimeException ignored) { }
+        if (announcer == null) announcer = VoiceAnnouncer.get(this);
+        float vol = overrideVolume != null
+                ? Math.max(0.2f, Math.min(1.0f, overrideVolume))
+                : voiceVolume(this);
+        final long requested = !forcePreview && simRoute == null && s.startsWith("前方")
+                ? android.os.SystemClock.elapsedRealtime() : 0;
+        Runnable onStart = requested > 0
+                ? () -> engine.recordSpeechDelay(android.os.SystemClock.elapsedRealtime() - requested)
+                : null;
+        announcer.speak(s, vol, onStart, () ->
+                android.widget.Toast.makeText(this, "無法播報，請檢查中文語音引擎", android.widget.Toast.LENGTH_SHORT).show());
     }
 
     // ---------------------------------------------------------------- 狀態列與狀態回報

@@ -1,5 +1,14 @@
 # 組員任務
 
+## 2026-12-19｜0.2.31 語音降音與音量增益
+
+- [x] 新增共用原生 `VoiceAnnouncer`，統一 Android 導航音訊焦點降音與 `LoudnessEnhancer` 語音增益，整合 `GuardianService` 與 `GuardianPlugin`。
+- [x] 補齊 `VoiceAnnouncerTest` 單元測試（6 項）；全套 Android 57、前端 24、網頁 27、雙指旋轉觸控 2 項通過。
+- [x] 建置 G04 版與 GitHub 公開版 0.2.31（versionCode 231）APK，簽章核對一致；公開版掃描 0 筆私人網址。
+- [x] G04 部署網頁、APK 與 manifest，線上端點與雜湊驗證通過。
+- [x] GitHub 提交、tag v0.2.31 與 Release 附公開版 APK。
+- [ ] 實機確認通勤聽音樂／遊戲時的壓低背景音與播報響度、手機「檢查更新」覆蓋安裝，以及實機道路測試。
+
 ## 2026-12-19｜0.2.30 正式發布
 
 - [x] 網頁版本對齊 0.2.30 並重新建置。
