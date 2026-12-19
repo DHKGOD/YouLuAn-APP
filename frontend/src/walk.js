@@ -227,10 +227,10 @@ export function startWalk({
     if (!native && prefs.vibrate) haptic(300)
     if (!native && prefs.sound) beep()
     // 語音短一點：只說距離與風險等級（和背景守護一致），路名與事故數看畫面上的紅色卡片
-    // 和背景守護一致：取最近 5 公尺，語音「前方 N 公尺，危險路口」
+    // 和背景守護一致：取最近 5 公尺，語音「前方 N 公尺危險」
     const m = Math.max(5, Math.round(h.__ahead / 5) * 5)
     if (!native && prefs.voice)
-      speak(h.__ahead < 5 ? '接近危險路口' : `前方${m}公尺危險路口`)
+      speak(h.__ahead < 5 ? '前方危險' : `前方${m}公尺危險`)
     frame?.remove()
     frame = document.body.appendChild(el('<div class="alert-frame"></div>'))
     const box = $('.walk-alert', panel)

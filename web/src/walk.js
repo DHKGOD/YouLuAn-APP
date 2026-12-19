@@ -83,10 +83,16 @@ document.addEventListener('touchend', rearmAudio, { capture: true, passive: true
 // 定位回呼沒有點擊手勢，改用點擊時已啟用的音效通道，語音和提示音共用。
 let announcement, generation = 0
 const decoded = new Map()
+let ttsActive = false
 export function stopVoice() {
   generation++
   announcement?.stop()
   announcement = null
+  if (ttsActive) {
+    ttsActive = false
+    try { window.speechSynthesis?.cancel() } catch {}
+    if (isNative()) TextToSpeech.stop().catch(() => {})
+  }
 }
 export async function playVoice(key, text, delay = 0) {
   stopVoice()
@@ -114,11 +120,18 @@ export async function playVoice(key, text, delay = 0) {
     if (id === generation && !document.hidden) speak(text)
   }
 }
+/** 距離預警語音文字：「前方 N 公尺危險」，5 公尺內改說「前方危險」（取最近 5 公尺，和 App 一致）。 */
+export function distanceVoiceText(range) {
+  if (range < 5) return '前方危險'
+  return `前方${Math.max(5, Math.round(range / 5) * 5)}公尺危險`
+}
 export function sayDistance(range, sound) {
-  const m = Math.max(5, Math.round(range / 5) * 5)
-  // 預錄語音只到 100 公尺；騎車／開車放大距離後超過時改播「注意，接近危險路口」，不報錯誤距離。
-  const key = range < 5 || m > 100 ? 'near' : m
-  playVoice(key, range < 5 ? '注意，接近危險路口' : `前方${m}公尺，危險路口`, sound ? .4 : 0)
+  // 距離預警改用 TTS 播「前方 N 公尺危險」（舊預錄音檔會唸出「注意…路口」，不再使用）。
+  stopVoice()
+  const id = generation
+  const say = () => { if (id === generation && !document.hidden) speak(distanceVoiceText(range)) }
+  if (sound) setTimeout(say, 400)
+  else say()
 }
 
 /** 通過路口：輕柔的單音，取代突兀的「通過」語音。 */
@@ -174,6 +187,7 @@ function beep() {
 }
 
 export async function speak(text) {
+  ttsActive = true
   try {
     if (isNative()) {
       await TextToSpeech.stop().catch(() => {})

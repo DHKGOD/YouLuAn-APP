@@ -426,7 +426,7 @@ public class GuardianEngineTest {
     @Test public void serviceTimingAndConciseVoiceConstants() {
         assertEquals(250L, GuardianService.SIM_TICK_MS);
         assertTrue(GuardianService.SPEECH_RATE >= 1.15f && GuardianService.SPEECH_RATE <= 1.3f);
-        assertEquals("前方60公尺危險路口", GuardianService.voiceText(59));
-        assertEquals("接近危險路口", GuardianService.voiceText(4));
+        assertEquals("前方60公尺危險", GuardianService.voiceText(59));
+        assertEquals("前方危險", GuardianService.voiceText(4));
     }
 }

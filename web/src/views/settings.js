@@ -34,7 +34,7 @@ import {
   alertPrefs,
   setAlertPrefs,
 } from '../alerts.js'
-import { playVoice, speak } from '../walk.js'
+import { speak } from '../walk.js'
 
 export function applyTheme(t) {
   if (t === 'auto') delete document.documentElement.dataset.theme
@@ -496,13 +496,13 @@ export function settingsView({ openAdmin, devWalk }) {
     if (e.target.closest('[data-voice-test]')) {
       const vol = voiceVol.valueAsNumber || alertPrefs().voiceVolume || 100
       setAlertPrefs({ voiceVolume: vol })
-      playVoice(60, '前方60公尺危險路口')
+      speak('前方60公尺危險')
       return
     }
     if (e.target.closest('[data-gtest]')) {
       // 依設定一起播語音，讓使用者確認聽得到（語音走「媒體音量」，不是鈴聲音量）
       const pr = alertPrefs()
-      if (pr.voice) speak('注意，前方80公尺，高風險路口')
+      if (pr.voice) speak('前方80公尺危險')
       testGuardianAlert()
         .then(() =>
           toast(

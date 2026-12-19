@@ -513,13 +513,13 @@ export function settingsView({ openAdmin, devWalk }) {
     if (e.target.closest('[data-voice-test]')) {
       const vol = voiceVol.valueAsNumber || alertPrefs().voiceVolume || 100
       await setAlertPrefs({ voiceVolume: vol })
-      speak('前方60公尺危險路口', vol)
+      speak('前方60公尺危險', vol)
       return
     }
     if (e.target.closest('[data-gtest]')) {
       // 依設定一起播語音，讓使用者確認聽得到（語音走「媒體音量」，不是鈴聲音量）
       const pr = alertPrefs()
-      if (pr.voice) speak('注意，前方80公尺，高風險路口')
+      if (pr.voice) speak('前方80公尺危險')
       testGuardianAlert()
         .then(() =>
           toast(

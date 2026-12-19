@@ -975,9 +975,9 @@ public class GuardianService extends Service {
         return Math.max(5, (int) Math.round(distance / 5.0) * 5);
     }
 
-    /** 精簡語音：「前方 N 公尺危險路口」，5 公尺內改說「接近危險路口」（確保進路口前播完）。 */
+    /** 精簡語音：「前方 N 公尺危險」，5 公尺內改說「前方危險」（確保進路口前播完）。 */
     static String voiceText(double distance) {
-        return distance < 5 ? "接近危險路口" : "前方" + roundMeters(distance) + "公尺危險路口";
+        return distance < 5 ? "前方危險" : "前方" + roundMeters(distance) + "公尺危險";
     }
 
     /** 讀取使用者設定的語音播報音量（0.2f～1.0f，預設 1.0f）。 */
