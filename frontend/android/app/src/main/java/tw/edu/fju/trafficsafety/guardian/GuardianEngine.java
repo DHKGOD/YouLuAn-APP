@@ -9,7 +9,7 @@ import java.util.Map;
  * 守護模式的判斷邏輯（純 Java，不依賴 Android，方便單元測試）。
  *
  * 規則：
- * 1. 嚴格以使用者設定的距離（10–100 m）為提醒基準，僅依速度加上受比例約束的微小語音提前緩衝（最多 15 m）。
+ * 1. 以使用者設定距離為基準，實際騎乘另估路口入口、定位延遲與語音時間。
  * 2. 搭乘大眾運輸（transit）時不提醒（乘客不需要路口提醒）。
  * 3. 只在「正在接近」路口時提醒：距離比上一次定位更近，或剛進入範圍。
  * 4. 同一個路口 10 分鐘內不重複提醒。
@@ -23,8 +23,16 @@ public class GuardianEngine {
         public final String level;
         public final int accidents;
         private final String junction;
+        final double along, offset;
 
         public Hotspot(int id, String name, double lat, double lon, String level, int accidents) {
+            this(id, name, lat, lon, level, accidents, Double.NaN, Double.NaN);
+        }
+
+        Hotspot(int id, String name, double lat, double lon, String level, int accidents,
+                double along, double offset) {
+            this.along = along;
+            this.offset = offset;
             this.id = id;
             this.name = name;
             this.lat = lat;
@@ -232,7 +240,7 @@ public class GuardianEngine {
     }
 
     public synchronized void resetDirection() {
-        originTime = -1;
+        originTime = lastRideAt = approachAt = -1;
         current = null;
     }
 
@@ -334,23 +342,122 @@ public class GuardianEngine {
         return interval > 0 && interval <= 2 && previousSpeed >= 1 && speed >= 1
                 && Math.abs(previousSpeed - speed) <= Math.max(1, speed * .35)
                 && Math.abs(Math.IEEEremainder(bearing - oldBearing, 360)) <= 25
-                && displacement <= speed * interval + 10;
+                && displacement >= .25 * speed * interval && displacement <= speed * interval + 10;
+    }
+
+    // 最近約兩秒的實測速度與方位。只保存運動資訊，不記錄行經位置。
+    static final class MotionWindow {
+        private final double[] speeds = new double[6], courses = new double[6];
+        private final long[] times = new long[6];
+        private int count;
+        double speed, bearing;
+        boolean cruising;
+
+        void reset() {
+            count = 0;
+            cruising = false;
+        }
+
+        void add(long time, double measured, double heading, double accuracy, double moved) {
+            cruising = false;
+            if (!Double.isFinite(measured) || measured < 3 || measured > 45 ||
+                    !Double.isFinite(heading) || !Double.isFinite(accuracy) || accuracy > 15) {
+                reset();
+                return;
+            }
+            if (count > 0) {
+                double seconds = (time - times[count - 1]) / 1000.;
+                if (!steadyMotion(seconds, speeds[count - 1], measured, courses[count - 1], heading, moved)
+                        || Math.abs(measured - speeds[count - 1]) > Math.max(1, .18 * measured)
+                        || Math.abs(Math.IEEEremainder(heading - courses[count - 1], 360)) > 12)
+                    reset();
+            }
+            while (count > 0 && (count == times.length || time - times[0] > 2400)) {
+                count--;
+                System.arraycopy(times, 1, times, 0, count);
+                System.arraycopy(speeds, 1, speeds, 0, count);
+                System.arraycopy(courses, 1, courses, 0, count);
+            }
+            speeds[count] = measured;
+            courses[count] = heading;
+            times[count++] = time;
+            if (count < 3 || time - times[0] < 350) return;
+            double sum = 0, turn = 0;
+            for (int i = 0; i < count; i++) {
+                double difference = Math.IEEEremainder(courses[i] - heading, 360);
+                if (Math.abs(difference) > 15 || Math.abs(speeds[i] - measured) > measured * .22) return;
+                sum += speeds[i];
+                turn += difference;
+            }
+            speed = sum / count;
+            bearing = heading + turn / count;
+            cruising = true;
+        }
     }
 
     static final class LiveFix {
-        final double lagMeters, horizon;
+        final double lagMeters, horizon, accuracy;
         final boolean timer;
-        LiveFix(double speed, double accuracy, double age, double interval, boolean stable, boolean timer) {
+        boolean riding, braking;
+        double progress = Double.NaN;
+
+        boolean onRoute(Hotspot h) {
+            return Double.isFinite(progress) && Double.isFinite(h.along) && h.offset >= 0 && h.offset <= 14;
+        }
+        LiveFix(double speed, double accuracy, double age, double interval, boolean stable, boolean timer,
+                boolean cruising) {
             this.timer = timer;
+            this.accuracy = accuracy;
             boolean reliable = stable && speed >= 1 && speed <= 45 && accuracy <= 15
                     && age >= 0 && age <= 1.5 && interval > 0 && interval <= 2;
             lagMeters = reliable ? Math.min(25, speed * age) : 0;
             // 只在下一筆座標可能來不及時安排一次檢查，不持續推算位置。
-            horizon = reliable ? Math.min(Math.min(1, interval + .15), 1.5 - age) : 0;
+            double lookAhead = cruising ? 1 : Math.min(1, interval + .15);
+            horizon = reliable ? Math.max(0, Math.min(lookAhead, 1.5 - age)) : 0;
         }
     }
 
+    private RouteProgress route;
+
+    synchronized void setRoute(RouteProgress next) {
+        route = next;
+    }
+
     private long nextCheckMs;
+    private long lastRideAt = -1;
+    private double speechDelay = .65;
+    private double approachSpeed, approachX, approachY;
+    private long approachAt = -1;
+
+    // 減速時短暫保留原來的提醒門檻，舊車速不參與位置外推。
+    private double alertSpeed(double speed, long now, double accuracy, LiveFix fix) {
+        if (speed < .8 || accuracy > 15 || dx*dx + dy*dy < .9) {
+            approachAt = -1;
+            return speed;
+        }
+        if (approachAt >= 0 && now >= approachAt && now - approachAt <= 1500
+                && dx*approachX + dy*approachY > .94 && speed < approachSpeed)
+            return Math.min(speed + 7, approachSpeed);
+        if (!fix.timer) {
+            approachAt = now;
+            approachSpeed = speed;
+            approachX = dx;
+            approachY = dy;
+        }
+        return speed;
+    }
+
+    // 僅量本機 TTS 開始播放的等待時間，不儲存座標或語音。
+    synchronized void recordSpeechDelay(long ms) {
+        if (ms >= 0 && ms <= 2000)
+            speechDelay = .75 * speechDelay + .25 * Math.max(.35, Math.min(1.2, ms / 1000.));
+    }
+
+    // 路口點是事故平均位置。以約 12m 估計入口與中心的差距，僅補在前方車道。
+    private double entryRadius(double speed, String mode, double normalRadius) {
+        double audio = Math.min(22, Math.max(0, speed) * (speechDelay + .35));
+        return Math.max(normalRadius, radiusFor(mode) + 12 + audio);
+    }
 
     public synchronized long nextCheckMs() {
         return nextCheckMs;
@@ -359,9 +466,20 @@ public class GuardianEngine {
     public synchronized Alert onLiveGps(double lat, double lon, double speed, long now,
             double accuracy, double bearing, double age, double interval, boolean stable, boolean timer,
             java.util.function.Predicate<Hotspot> allowed) {
+        return onLiveGps(lat, lon, speed, now, accuracy, bearing, age, interval, stable, timer, null, allowed);
+    }
+
+    synchronized Alert onLiveGps(double lat, double lon, double speed, long now, double accuracy,
+            double bearing, double age, double interval, boolean stable, boolean timer,
+            MotionWindow history, java.util.function.Predicate<Hotspot> allowed) {
         nextCheckMs = 0;
         if (!Double.isFinite(age) || age < 0 || age > 1.5 || !Double.isFinite(accuracy) || accuracy < 0) return null;
-        LiveFix fix = new LiveFix(speed, accuracy, age, interval, stable, timer);
+        boolean cruising = stable && history != null && history.cruising;
+        if (cruising) {
+            speed = history.speed;
+            bearing = history.bearing;
+        }
+        LiveFix fix = new LiveFix(speed, accuracy, age, interval, stable, timer, cruising);
         return processGps(lat, lon, speed, now, accuracy, bearing, allowed, fix);
     }
 
@@ -377,17 +495,29 @@ public class GuardianEngine {
         }
         double x = (lon - originLon) * scale, y = (lat - originLat) * 111320;
         double moved = Math.hypot(x, y);
-        if (moved >= Math.max(5, Math.min(12, accuracy))) {
+        if (live != null) {
+            boolean recentRide = lastRideAt >= 0 && now - lastRideAt <= 6000;
+            boolean turning = Double.isFinite(bearing) && speed >= 1
+                    && dx*Math.sin(Math.toRadians(bearing)) + dy*Math.cos(Math.toRadians(bearing)) < .8;
+            live.braking = recentRide && speed >= 0 && speed < 3 && accuracy <= 20 && !turning;
+            if (turning || accuracy > 20 || speed < .8) approachAt = -1;
+            live.riding = speed >= 3 && speed <= 45 && accuracy <= 20
+                    && (Double.isFinite(bearing) || moved >= 5 || recentRide);
+            if (live.riding && !live.timer) lastRideAt = now;
+        }
+        if ((live == null || !live.braking) && moved >= Math.max(5, Math.min(12, accuracy))) {
             dx = x / moved;
             dy = y / moved;
             originLat = lat;
             originLon = lon;
             originTime = now;
         }
-        if (Double.isFinite(bearing) && speed >= (live == null ? 2 : 1)) {
+        if (Double.isFinite(bearing) && speed >= (live == null ? 2 : 1) && (live == null || !live.braking)) {
             dx = Math.sin(Math.toRadians(bearing));
             dy = Math.cos(Math.toRadians(bearing));
         }
+        if (route != null && live != null && accuracy <= 15 && (live.riding || live.braking))
+            live.progress = route.match(lat, lon, dx, dy, speed, now, live.timer);
         // 只擋短時間連跳與原地漂移，不要求走過整條街才提醒下一個路口；但「通過」不受冷卻阻擋。
         boolean blocked = lastGpsAlert >= 0 && (now - lastGpsAlert < 3000 ||
                 distance(lat, lon, alertLat, alertLon) < Math.max(8, Math.min(20, accuracy * 1.5)));
@@ -401,6 +531,7 @@ public class GuardianEngine {
         }
         Alert alert = check(lat, lon, speed, now, h -> {
             if (!allowed.test(h)) return false;
+            if (live != null && live.onRoute(h)) return true;
             double east = (h.lon - lon) * scale, north = (h.lat - lat) * 111320;
             if (Math.hypot(east, north) <= 14) return true;
             double ahead = east * dx + north * dy;
@@ -443,23 +574,30 @@ public class GuardianEngine {
         });
         String mode = effectiveMode(speed);
         if ("transit".equals(mode)) return null;
-        double radius = effectiveRadius(mode, speed);
+        double normalRadius = effectiveRadius(mode, speed);
+        boolean ride = live != null && (live.riding || live.braking);
+        double entry = ride ? entryRadius(alertSpeed(speed, now, live.accuracy, live), mode, normalRadius) : normalRadius;
         Alert best = null;
         for (Hotspot hotspot : hotspots) {
             double distanceM = distance(lat, lon, hotspot.lat, hotspot.lon);
             Double previousDistance = lastDistance.put(hotspot.id, distanceM);
             double range = distanceM;
+            double radius = normalRadius;
             long delay = 0;
             if (live != null && (dx != 0 || dy != 0)) {
                 // 路口中心常在隔壁車道。只對行進方向上窄走廊內的點，按前進距離計算。
-                // 超過補償上限 25m 加上橫向 10m 時，不必計算投影。
-                if (distanceM > radius + 25 + 10) continue;
+                if (distanceM > entry + 25 + 15) continue;
                 double east = (hotspot.lon - lon) * 111320 * Math.cos(Math.toRadians(lat));
                 double north = (hotspot.lat - lat) * 111320;
                 double lateral = Math.abs(east * dy - north * dx);
-                double ahead = east * dx + north * dy - live.lagMeters;
+                boolean matched = live.onRoute(hotspot);
+                // 重算路線時不使用與實際座標明顯矛盾的舊里程。
+                if (matched && hotspot.along - live.progress + 25 < distanceM) continue;
+                double ahead = (matched ? hotspot.along - live.progress : east * dx + north * dy) - live.lagMeters;
                 if (ahead <= 0) continue;
-                boolean inLane = lateral <= 10 && (live.horizon > 0 || live.lagMeters > 0);
+                boolean nearLane = matched || (ride && lateral <= 14);
+                if (nearLane) radius = entry;
+                boolean inLane = nearLane || (lateral <= 10 && (live.horizon > 0 || live.lagMeters > 0));
                 range = inLane ? ahead : Math.hypot(ahead, lateral);
                 if (range > radius && inLane && !live.timer) {
                     double seconds = (ahead - radius) / speed;
@@ -479,7 +617,8 @@ public class GuardianEngine {
 
             // 新進入範圍，或比上次靠近超過 0.5 公尺，才算接近路口。
             boolean approaching = previousDistance == null || previousDistance > radius
-                    || distanceM < previousDistance - 0.5;
+                    || distanceM < previousDistance - 0.5
+                    || (live != null && (live.onRoute(hotspot) || live.timer || (live.braking && range <= radius && range < 25)));
             Long lastAlertTime = lastAlertAt.get(hotspot.id);
             boolean cooldownFinished = lastAlertTime == null || now - lastAlertTime > COOLDOWN_MS;
             if (delay > 0) {

@@ -1,8 +1,10 @@
 # 專題-有路安APP
 
-[下載 Android 0.2.28](https://github.com/DHKGOD/YouLuAn-APP/releases/download/v0.2.28/YouLuAn-0.2.28.apk)
+[下載 Android 0.2.30](https://github.com/DHKGOD/YouLuAn-APP/releases/download/v0.2.30/YouLuAn-0.2.30.apk)
 
-公開版初次使用請向管理者取得完整伺服器位址，貼上後按「開始使用」。也可在設定頁變更伺服器。網頁版直接開啟管理者提供的網址即可，使用定位提醒時請讓網頁保持在前景。
+公開版初次使用請向管理者取得完整伺服器位址，貼上後按「開始使用」。也可在設定頁變更伺服器。
+
+0.2.30（versionCode 230）已發布到 Android、網頁版與 GitHub。新增兩版地圖雙指旋轉與羅盤回正；Android 導航改用沿路線距離判斷，並在直行減速時短暫保留預警門檻。公開 APK 不含伺服器位址。實機道路與背景語音仍待測試。網頁版直接開啟管理者提供的網址即可，使用定位提醒時請讓網頁保持在前景。
 
 
 ## 下載與使用

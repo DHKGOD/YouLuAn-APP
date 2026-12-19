@@ -199,9 +199,11 @@ public class GuardianPlugin extends Plugin {
     @PluginMethod
     public void setRouteFilter(PluginCall call) {
         String ids = call.getArray("routeIds") == null ? null : call.getArray("routeIds").toString();
+        org.json.JSONArray path = call.getArray("path");
+        String points = call.getArray("hotspots") == null ? null : call.getArray("hotspots").toString();
         getActivity().runOnUiThread(() -> {
             GuardianService service = GuardianService.instance;
-            if (service != null) service.setRouteFilter(ids);
+            if (service != null) service.updateRoute(ids, points, path);
             call.resolve();
         });
     }

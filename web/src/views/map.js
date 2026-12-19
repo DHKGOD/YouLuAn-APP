@@ -1,3 +1,4 @@
+import { enableRotation } from '../rotation.js'
 // 地圖首頁（Apple 地圖版面）：全螢幕地圖、右上角控制鈕、底部抽屜（搜尋列＋天候時段膠囊＋危險路口清單）
 import { createRide } from '../ride.js'
 import { Geolocation } from '@capacitor/geolocation'
@@ -367,7 +368,8 @@ export function mapView({ openReport, startWalk }) {
 
   function initMap() {
     if (map) return
-    map = createMap(mapEl, { zoomSnap: 0.25 })
+    map = createMap(mapEl, { zoomSnap: 0.25, touchZoom: false, renderer: L.svg({ padding: 1 }) })
+    enableRotation(map, pauseFollow)
     map.on('dragstart', () => {
       pauseFollow()
       clearTimeout(resumeTimer)
@@ -459,6 +461,7 @@ export function mapView({ openReport, startWalk }) {
     const pad = matchMedia(WIDE).matches
       ? { paddingTopLeft: [440, 60], paddingBottomRight: [80, 60] }
       : { paddingTopLeft: [30, 76], paddingBottomRight: [74, bottom] }
+    if (routeLayer) map.northUp()
     if (routeLayer) map.fitBounds(L.latLngBounds(state.route.points), { ...pad, animate, maxZoom: 17 })
   }
 
@@ -724,7 +727,7 @@ export function mapView({ openReport, startWalk }) {
     const size = map.getSize()
     const panelTop = sheet.getBoundingClientRect().top - mapEl.getBoundingClientRect().top
     const dy = matchMedia(WIDE).matches || panelTop < 120 ? 0 : Math.max(0, (size.y - panelTop) / 2)
-    const target = map.unproject(map.project(ll, zoom).add([0, dy]), zoom)
+    const target = map.unproject(map.project(ll, zoom).add(map.toMapOffset([0, dy])), zoom)
     if (!state.route) skipMove = true
     map.flyTo(target, zoom, { duration: 0.6 })
   }

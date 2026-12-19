@@ -120,8 +120,8 @@ export async function startGuardian({ simulate, simSpeed, mode, routeIds, simHot
   return status
 }
 
-export async function setRouteFilter(routeIds) {
-  return Native.setRouteFilter({routeIds})
+export async function setRouteFilter(routeIds, hotspots, path) {
+  return Native.setRouteFilter({routeIds, hotspots, path})
 }
 
 export async function stopGuardian({ force = false } = {}) {

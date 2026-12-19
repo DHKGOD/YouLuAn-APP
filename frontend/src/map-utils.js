@@ -173,7 +173,7 @@ export function followPosition(map, point, { panel, force = false, side = false,
   const left = side && cover ? Math.max(0, Math.min(cover.right - area.left, size.x - 100)) : 0
   const bottom = !side && cover ? Math.max(100, Math.min(cover.top - area.top, size.y)) : size.y
   const center = L.point((left + size.x) / 2, bottom / 2)
-  const position = map.latLngToContainerPoint(point)
+  const position = map.screenPoint?.(point) ?? map.latLngToContainerPoint(point)
 
   // 藍點在可見區內自由移動，靠近邊緣才把地圖移回中央。
   const x = Math.min(64, (size.x - left) * 0.16)
@@ -189,12 +189,12 @@ export function followPosition(map, point, { panel, force = false, side = false,
         moving.add(map)
         map.once('moveend', () => moving.delete(map))
       }
-      map.panBy(delta, { animate, duration: 0.32 })
+      map.panBy(map.toMapOffset?.(delta) ?? delta, { animate, duration: 0.32 })
     }
     return
   }
   const offset = L.point(size.x / 2, size.y / 2).subtract(center)
-  const target = map.unproject(map.project(point, zoom).add(offset), zoom)
+  const target = map.unproject(map.project(point, zoom).add(map.toMapOffset?.(offset) ?? offset), zoom)
   map.setView(target, zoom, { animate: false })
 }
 

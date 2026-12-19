@@ -94,6 +94,7 @@ public class GuardianService extends Service {
     private String pendingSpeech;
     private long speechAt, requestedAt;
     private boolean speechInitialized;
+    private final GuardianEngine.MotionWindow motion = new GuardianEngine.MotionWindow();
     private Location previousFix, possibleJump, displayedFix, precedingFix;
     private int lastAlertId;
     private EscortBubble bubble;   // 導航護航浮動小圖示（有懸浮權限時常駐）
@@ -132,6 +133,7 @@ public class GuardianService extends Service {
     private AudioManager audio;
     private AudioFocusRequest focusRequest;
     private volatile String speakingId;
+    private volatile long speechRequestedAt;
 
     public static boolean isRunning() {
         return instance != null;
@@ -176,13 +178,16 @@ public class GuardianService extends Service {
                         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) // 搭配音訊焦點暫時壓低音樂
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String id) { }
+                    @Override public void onStart(String id) {
+                        if (id.equals(speakingId) && speechRequestedAt > 0)
+                            engine.recordSpeechDelay(android.os.SystemClock.elapsedRealtime() - speechRequestedAt);
+                    }
                     @Override public void onDone(String id) { releaseSpeechFocus(id); }
                     @Override public void onError(String id) { releaseSpeechFocus(id); }
                     @Override public void onStop(String id, boolean interrupted) { releaseSpeechFocus(id); }
                 });
             }
-            if (pendingSpeech != null && System.currentTimeMillis() - speechAt < 6000)
+            if (pendingSpeech != null && System.currentTimeMillis() - speechAt < 1000)
                 speak(pendingSpeech);
             pendingSpeech = null;
         });
@@ -219,6 +224,7 @@ public class GuardianService extends Service {
             stopSimulation();
             phoneSimulation = intent.getBooleanExtra("mockLocation", false);
             lastLat = lastLon = Double.NaN;
+            motion.reset();
             precedingFix = previousFix = possibleJump = displayedFix = movementCandidate = null;
             movementCount = 0;
             engine.resetDirection();
@@ -393,14 +399,17 @@ public class GuardianService extends Service {
             @Override
             public void onLocationResult(@NonNull LocationResult result) {
                 if (callback != this) return;
-                main.removeCallbacks(approachCheck);
                 Location l = result.getLastLocation();
                 if (l == null || LocationCompat.isMock(l) || !l.hasAccuracy() || l.getAccuracy() > 60) {
+                    motion.reset();
+                    main.removeCallbacks(approachCheck);
                     return;
                 }
                 long age = android.os.SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos();
                 if (age < 0 || age > 1_500_000_000L) return;
                 if (previousFix != null && l.getElapsedRealtimeNanos() <= previousFix.getElapsedRealtimeNanos()) return;
+                // 重複或過期回呼不能取消仍有效的短計時器。
+                main.removeCallbacks(approachCheck);
                 if (previousFix != null && improbableJump(previousFix, l)
                         && (possibleJump == null || improbableJump(possibleJump, l))) {
                     possibleJump = l;
@@ -415,6 +424,10 @@ public class GuardianService extends Service {
                     movementCount = 0;
                 }
                 double speed = l.hasSpeed() ? l.getSpeed() : -1;
+                if (precedingFix == null) motion.reset();
+                motion.add(l.getElapsedRealtimeNanos() / 1_000_000L, speed,
+                        reliableBearing(l) ? l.getBearing() : Double.NaN, l.getAccuracy(),
+                        precedingFix == null ? 0 : precedingFix.distanceTo(l));
                 double metres = l.distanceTo(displayedFix);
                 if (consistentMotion(l) && l.getAccuracy() <= 15 && metres >= 1) {
                     displayedFix = l;
@@ -865,7 +878,33 @@ public class GuardianService extends Service {
     }
 
     private java.util.Set<Integer> routeIds;
+    void updateRoute(String ids, String points, JSONArray path) {
+        if (simRoute != null || instance != this) return;
+        setRouteFilter(ids);
+        if (ids != null && path != null && path.length() >= 2) {
+            try {
+                double[][] coords = new double[path.length()][2];
+                for (int i = 0; i < coords.length; i++) {
+                    JSONArray p = path.getJSONArray(i);
+                    coords[i][0] = p.getDouble(0);
+                    coords[i][1] = p.getDouble(1);
+                }
+                engine.setRoute(new RouteProgress(coords));
+            } catch (org.json.JSONException invalid) {
+                Log.w(TAG, "路線座標缺漏，使用定位方向判斷");
+            }
+        }
+        // 重算後必須一起換座標。切回全方位守候時解除固定路線並補抓附近路口。
+        applyFixedHotspots(ids == null ? null : points, null);
+        if (ids == null && !Double.isNaN(lastLat)) {
+            requestedAt = 0;
+            maybeReload(lastLat, lastLon);
+        }
+        checkGps();
+    }
+
     void setRouteFilter(String json) {
+        engine.setRoute(null);
         routeIds = null;
         if (json == null) return;
         routeIds = new java.util.HashSet<>();
@@ -908,10 +947,12 @@ public class GuardianService extends Service {
                 (l.getElapsedRealtimeNanos() - precedingFix.getElapsedRealtimeNanos()) / 1e9;
         double speed = l.hasSpeed() ? l.getSpeed() : -1;
         // 藍點仍有防飄移門檻。行進時預警直接讀取這一筆 GPS，不等畫面追上來。
-        Location fix = speed >= .8 || displayedFix == null ? l : displayedFix;
+        boolean braking = precedingFix != null && precedingFix.hasSpeed() && precedingFix.getSpeed() >= 1
+                && interval <= 2 && l.getAccuracy() <= 15;
+        Location fix = speed >= .8 || braking || displayedFix == null ? l : displayedFix;
         GuardianEngine.Alert a = engine.onLiveGps(fix.getLatitude(), fix.getLongitude(), speed,
                 System.currentTimeMillis(), l.getAccuracy(), reliableBearing(l) ? l.getBearing() : Double.NaN,
-                age, interval, consistentMotion(l), timer,
+                age, interval, consistentMotion(l), timer, motion,
                 h -> (routeIds == null || routeIds.contains(h.id)) && levelPasses(this, h.level));
         if (a != null) alert(a);
         else if (!timer && engine.nextCheckMs() > 0) main.postDelayed(approachCheck, engine.nextCheckMs());
@@ -982,7 +1023,8 @@ public class GuardianService extends Service {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.getJSONObject(i);
             list.add(new GuardianEngine.Hotspot(o.getInt("id"), o.getString("name"), o.getDouble("lat"), o.getDouble("lon"),
-                    o.optString("level", "low"), o.optInt("accident_count", 0)));
+                    o.optString("level", "low"), o.optInt("accident_count", 0),
+                    o.optDouble("along_m", Double.NaN), o.optDouble("distance_to_route_m", Double.NaN)));
         }
         return list;
     }
@@ -1000,10 +1042,10 @@ public class GuardianService extends Service {
         int meters = roundMeters(a.distance);
         String tip = tipFor(a.mode, engine.getUserMode());
         lastAlertText = h.name + "（" + meters + " m）";
+        // 先送進語音引擎，避免等懸浮球、通知及振動完成才開始合成。
+        speak(voiceText(a.distance));
         lastAlertId = postHotspotAlert(this, lastAlertId, h.id, h.name, h.level, meters, h.accidents, tip);
         if ("bubble".equals(alertPrefs(this).getString("style", "bubble"))) bubble.alert(meters, h.level);
-        // 語音也要短：騎車、開車時只需要知道「多遠、多危險」
-        speak(voiceText(a.distance));
         publish();
     }
 
@@ -1207,6 +1249,8 @@ public class GuardianService extends Service {
             Bundle p = new Bundle();
             p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, vol);
             String id = "guardian-" + System.currentTimeMillis();
+            speechRequestedAt = !forcePreview && simRoute == null && s.startsWith("前方")
+                    ? android.os.SystemClock.elapsedRealtime() : 0;
             speakingId = id;
             requestSpeechFocus();
             if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, p, id) == TextToSpeech.SUCCESS) return;

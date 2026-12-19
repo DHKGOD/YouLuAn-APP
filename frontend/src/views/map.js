@@ -1,3 +1,4 @@
+import { enableRotation } from '../rotation.js'
 import { alertPrefs } from '../alerts.js'
 // 地圖首頁（Apple 地圖版面）：全螢幕地圖、右上角控制鈕、底部抽屜（搜尋列＋天候時段膠囊＋危險路口清單）
 import { createRide } from '../ride.js'
@@ -233,7 +234,7 @@ export function mapView({ openReport, startWalk }) {
     const distance = from?.distanceTo(point)
     const smooth = tracking && distance < 85 && gap < 3000 &&
       !matchMedia('(prefers-reduced-motion: reduce)').matches
-    const duration = smooth ? Math.min(850, Math.max(100, gap * 0.9)) : 0
+    const duration = smooth ? Math.min(260, Math.max(80, gap * 0.45)) : 0
     function draw(now) {
       const t = duration ? Math.min(1, Math.max(0, (now - started) / duration)) : 1
       const pos = t === 1 ? point : [
@@ -338,7 +339,8 @@ export function mapView({ openReport, startWalk }) {
 
   function initMap() {
     if (map) return
-    map = createMap(mapEl, { zoomSnap: 0.25 })
+    map = createMap(mapEl, { zoomSnap: 0.25, touchZoom: false, renderer: L.svg({ padding: 1 }) })
+    enableRotation(map, pauseFollow)
     map.on('dragstart', () => {
       pauseFollow()
       clearTimeout(resumeTimer)
@@ -430,6 +432,7 @@ export function mapView({ openReport, startWalk }) {
     const pad = matchMedia(WIDE).matches
       ? { paddingTopLeft: [440, 60], paddingBottomRight: [80, 60] }
       : { paddingTopLeft: [30, 76], paddingBottomRight: [74, bottom] }
+    if (routeLayer) map.northUp()
     if (routeLayer) map.fitBounds(L.latLngBounds(state.route.points), { ...pad, animate, maxZoom: 17 })
   }
 
@@ -728,7 +731,7 @@ export function mapView({ openReport, startWalk }) {
     const size = map.getSize()
     const panelTop = sheet.getBoundingClientRect().top - mapEl.getBoundingClientRect().top
     const dy = matchMedia(WIDE).matches || panelTop < 120 ? 0 : Math.max(0, (size.y - panelTop) / 2)
-    const target = map.unproject(map.project(ll, zoom).add([0, dy]), zoom)
+    const target = map.unproject(map.project(ll, zoom).add(map.toMapOffset([0, dy])), zoom)
     if (!state.route) skipMove = true
     map.flyTo(target, zoom, { duration: 0.6 })
   }
@@ -883,7 +886,7 @@ export function mapView({ openReport, startWalk }) {
     return hotspots.filter(h => !(h.distance_to_route_m > 24)).map(h => h.id)
   }
   function syncRouteFilter() {
-    if (navigating) setRouteFilter(keepNearby ? null : routeIds()).catch(() => toastError('無法切換提醒範圍'))
+    if (navigating) setRouteFilter(keepNearby ? null : routeIds(), keepNearby ? null : hotspots, keepNearby ? null : state.route?.points).catch(() => toastError('無法切換提醒範圍'))
   }
   function renderNearby(g) {
     const active = g.running && !g.simulating && (!navigating || keepNearby)

@@ -452,7 +452,7 @@ public class GuardianEngineTest {
                             break;
                         }
                     }
-                    assertEquals("speed=" + speed + " phase=" + phase, speed > 1.5 ? 13 : 10, triggered, .1);
+                    assertEquals("speed=" + speed + " phase=" + phase, speed >= 3 ? 10 + 12 + speed : 10, triggered, .1);
                 }
             }
         }
@@ -460,30 +460,124 @@ public class GuardianEngineTest {
 
     @Test public void thresholdBetweenGpsUpdatesUsesOneShortTimer() {
         e.setAlertMeters(10);
-        assertNull(live(21, 10, 1000, .5, true));
+        assertNull(live(40, 10, 1000, .5, true));
         long delay = e.nextCheckMs();
         assertTrue(delay >= 290 && delay <= 320);
-        GuardianEngine.Alert a = e.onLiveGps(HLAT - 21*M, HLON, 10, 1000 + delay,
+        GuardianEngine.Alert a = e.onLiveGps(HLAT - 40*M, HLON, 10, 1000 + delay,
                 5, 0, .5 + delay / 1000., 1, true, true, h -> true);
         assertNotNull(a);
-        assertEquals(13, a.distance, .03);
+        assertEquals(32, a.distance, .03);
         assertEquals(0, e.nextCheckMs());
     }
 
     @Test public void stoppingCancelsProjection() {
         e.setAlertMeters(10);
-        assertNull(live(21, 10, 1000, .5, true));
+        assertNull(live(40, 10, 1000, .5, true));
         assertTrue(e.nextCheckMs() > 0);
-        assertNull(live(16, 0, 1150, 0, false));
+        assertNull(live(35, 0, 1150, 0, false));
         assertEquals(0, e.nextCheckMs());
+    }
+
+    @Test public void slowingDoesNotPullWarningCloserToJunction() {
+        e.setAlertMeters(10);
+        assertNull(live(36, 10, 1000, 0, false));
+        assertNotNull(live(29, 4, 2000, 0, false));
+        assertNull(live(25, 0, 3000, 0, false));
+    }
+
+    @Test public void slowApproachExpiresWithoutExtrapolatingOldSpeed() {
+        e.setAlertMeters(10);
+        assertNull(live(40, 10, 1000, 0, false));
+        assertNull(live(29, 4, 3000, 0, false));
+        assertEquals(0, e.nextCheckMs());
+    }
+
+    @Test public void slowingIntoAnotherStreetDoesNotCarryForwardOldHeading() {
+        e.setAlertMeters(10);
+        assertNull(live(37, 10, 1000, 0, false));
+        assertNull(e.onLiveGps(HLAT-20*M, HLON, 2, 2500, 5, 90, 0, 1, false, false, h -> true));
+    }
+
+    @Test public void alongRoadAlertDoesNotRepeatOnTimerOrAfterStopping() {
+        e.setAlertMeters(10);
+        e.setRoute(corner());
+        e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(54, "轉角", HLAT,
+                HLON+18/100900., "high", 9, 68, 0)));
+        assertNull(live(20, 10, 1000, 0, true));
+        long wait = e.nextCheckMs();
+        assertTrue(wait >= 590 && wait <= 620);
+        assertNotNull(e.onLiveGps(HLAT-20*M, HLON, 10, 1000+wait, 5, 0, wait/1000., 1, true, true, h -> true));
+        assertNull(live(10, 0, 3000, 0, false));
+    }
+
+    // 時速 36 km、每秒一筆。只比較「轉彎前」是否已通知，並非整體命中率。
+    @Test public void compareBeforeTurnAcrossNinetySyntheticApproaches() {
+        assertEquals(0, beforeTurnCount(false));
+        assertEquals(90, beforeTurnCount(true));
+    }
+
+    private int beforeTurnCount(boolean match) {
+        int hits = 0;
+        for (int offset = 15; offset <= 23; offset++) {
+            for (int phase = 0; phase < 10; phase++) {
+                GuardianEngine engine = new GuardianEngine();
+                engine.setAlertMeters(10);
+                if (match) engine.setRoute(corner());
+                engine.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(54, "轉角", HLAT,
+                        HLON+offset/100900., "high", 9, 50+offset, 0)));
+                for (int left = 50-phase; left > 0; left -= 10) {
+                    long now = (55-left)*100L;
+                    double lat = HLAT - left*M;
+                    boolean steady = left <= 40;
+                    GuardianEngine.Alert a = engine.onLiveGps(lat, HLON, 10, now,
+                            5, 0, 0, 1, steady, false, h -> true);
+                    long delay = engine.nextCheckMs();
+                    if (a == null && delay > 0 && delay < left*100)
+                        a = engine.onLiveGps(lat, HLON, 10, now+delay, 5, 0,
+                                delay/1000., 1, steady, true, h -> true);
+                    if (a != null) {
+                        hits++;
+                        break;
+                    }
+                }
+            }
+        }
+        return hits;
+    }
+
+    private RouteProgress corner() {
+        return new RouteProgress(new double[][] {
+            {HLAT-50*M, HLON}, {HLAT, HLON}, {HLAT, HLON+40/100900.}
+        });
+    }
+
+    @Test public void turnUsesRemainingRouteInsteadOfStraightLine() {
+        e.setAlertMeters(10);
+        e.setRoute(corner());
+        e.setHotspots(Arrays.asList(new GuardianEngine.Hotspot(54, "轉角", HLAT,
+                HLON+18/100900., "high", 9, 68, 0)));
+        assertNull(live(22, 10, 1000, 0, false));
+        GuardianEngine.Alert a = live(12, 10, 2000, 0, false);
+        assertNotNull(a);
+        assertEquals(30, a.distance, .3);
+    }
+
+    @Test public void routeMatchRejectsWrongHeadingParallelStreetAndCrossing() {
+        RouteProgress r = corner();
+        assertTrue(Double.isNaN(r.match(HLAT-25*M, HLON, 0,-1,10,1000,false)));
+        assertTrue(Double.isNaN(r.match(HLAT-25*M, HLON+22/100900.,0,1,10,1000,false)));
+        RouteProgress loop = new RouteProgress(new double[][] {
+            {HLAT-50*M, HLON}, {HLAT, HLON}, {HLAT-50*M, HLON}, {HLAT, HLON}
+        });
+        assertTrue(Double.isNaN(loop.match(HLAT-25*M, HLON, 0,1,10,1000,false)));
     }
 
     @Test public void liveCommuteWarnsBeforeBrakingAndOnlyOnce() {
         e.setAlertMeters(10);
-        assertNull(live(28, 10, 1000, .5, true));
-        GuardianEngine.Alert a = live(17.9, 10, 2000, .5, true);
+        assertNull(live(48, 10, 1000, .5, true));
+        GuardianEngine.Alert a = live(36.9, 10, 2000, .51, true);
         assertNotNull(a);
-        assertEquals(13, a.distance, .15);
+        assertEquals(32, a.distance, .2);
         for (long time : new long[]{3000, 9000, 19000}) assertNull(live(8, 0, time, .1, false));
     }
 
@@ -496,13 +590,14 @@ public class GuardianEngineTest {
 
     @Test public void projectionNeedsSteadyMotionAndFreshAccurateFixes() {
         assertTrue(GuardianEngine.steadyMotion(.5, 8, 8, 355, 4, 4));
+        assertFalse(GuardianEngine.steadyMotion(.5, 8, 8, 355, 4, 0));
         assertFalse(GuardianEngine.steadyMotion(.5, 8, 8, 0, 90, 4));
         assertFalse(GuardianEngine.steadyMotion(.5, 8, 1, 0, 1, 2));
         assertFalse(GuardianEngine.steadyMotion(.5, 8, 8, 0, 1, 40));
         e.setAlertMeters(10);
-        assertNull(live(20, 12, 1000, .8, false));
+        assertNull(live(40, 12, 1000, .8, false));
         assertNull(e.onLiveGps(HLAT - 18*M, HLON, 12, 2000, 25, 0, .8, 1, true, false, h -> true));
-        assertNull(live(15, 0, 3000, .6, false));
+        assertNull(live(26, 0, 3000, .6, false));
     }
 
     @Test public void liveDistanceRespectsRouteAndLateralOffset() {
@@ -513,6 +608,63 @@ public class GuardianEngineTest {
         setUp();
         e.setAlertMeters(10);
         assertNull(e.onLiveGps(HLAT - 12*M, HLON + 25 / 100900.0, 6, 1000, 5, 0, 0, .5, true, false, h -> true));
+    }
+
+    @Test public void scooterAtRedLightWithOffsetCentreAlertsOnceEvenWhenGpsSkipsTheApproach() {
+        e.setAlertMeters(10);
+        assertNull(live(55, 11, 1000, .1, false));
+        // 中心點在停等區前 19m、橫向 11m，煞停後不再有速度與方位。
+        for (int i = 0; i < 10; i++) {
+            GuardianEngine.Alert a = e.onLiveGps(HLAT - 19*M, HLON + 11/100900., 0, 4300 + i*1000,
+                    8, Double.NaN, .3, 1, false, false, h -> true);
+            if (i == 0) assertNotNull(a);
+            else assertNull(a);
+        }
+    }
+
+    @Test public void ridingDoesNotWidenAnAdjacentStreetOrWarnAfterCrossing() {
+        e.setAlertMeters(10);
+        assertNull(live(65, 12, 1000, .2, true));
+        assertNull(e.onLiveGps(HLAT - 18*M, HLON + 22/100900., 12, 2000, 7, 0, .3, 1, true, false, h -> true));
+        assertNull(live(-6, 12, 3000, .2, true));
+        assertNull(live(-7, 0, 4000, .2, false));
+    }
+
+    @Test public void voiceDelayAdaptationIsBounded() {
+        e.setAlertMeters(10);
+        for (int i = 0; i < 30; i++) e.recordSpeechDelay(1800);
+        assertNull(live(42, 10, 1000, .1, true));
+        assertNotNull(live(38, 10, 2000, .1, true));
+    }
+
+    @Test public void cruiseBridgesOneSecondWithoutMovingTheRealPosition() {
+        GuardianEngine.MotionWindow samples = new GuardianEngine.MotionWindow();
+        for (int i = 0; i < 4; i++)
+            samples.add(i*250, i%2 == 0 ? 9.8 : 10.2, i%2 == 0 ? 359 : 1, 5, 2.5);
+        assertTrue(samples.cruising);
+        assertEquals(10, samples.speed, .01);
+        e.setAlertMeters(10);
+        // 最後一筆距離約 41m，回傳耗時 0.1 秒。若後續斷訊，約 0.8 秒後跨進提醒區。
+        double lat = HLAT - 41 / 111320.;
+        assertNull(e.onLiveGps(lat, HLON, 10.2, 1000, 5, 1, .1, .25, true, false, samples, h -> true));
+        long wait = e.nextCheckMs();
+        assertTrue(wait >= 799 && wait <= 801);
+        GuardianEngine.Alert a = e.onLiveGps(lat, HLON, 10.2, 1000+wait, 5, 1,
+                .1 + wait/1000., .25, true, true, samples, h -> true);
+        assertNotNull(a);
+        assertFalse(a.passed);
+        assertEquals(0, e.nextCheckMs());
+        assertNull(e.onLiveGps(lat, HLON, 10.2, 4000, 5, 1, 3, .25, true, true, samples, h -> true));
+    }
+
+    @Test public void brakingTurningOrUncertainFixEndsCruise() {
+        for (double[] change : new double[][]{{0,0,6},{7,0,6},{10,30,6},{10,0,25}}) {
+            GuardianEngine.MotionWindow samples = new GuardianEngine.MotionWindow();
+            for (int i = 0; i < 4; i++) samples.add(i*300, 10, 0, 5, 3);
+            assertTrue(samples.cruising);
+            samples.add(1200, change[0], change[1], change[2], 3);
+            assertFalse(samples.cruising);
+        }
     }
 
     @Test public void serviceTimingAndConciseVoiceConstants() {
